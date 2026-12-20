@@ -33,9 +33,11 @@ class StripedShrinkTest : StripedRaceFixture() {
             val ids = List(size) { it }
             for (order in listOf(ids, ids.reversed(), ids.shuffled(Random(size)))) {
                 val owners = ids.map { assertNotNull(graph.tryLockingBy(it)) }
-                assertEquals((size + 7) / 8, graph.banksAtRest().size)
+                val banks = graph.banksAtRest()
+                assertEquals((size + 7) / 8, banks.size)
                 order.forEach { owners[it].release() }
                 assertSame(first, graph.banksAtRest().single())
+                banks.drop(1).forEach(::checkDetached)
             }
         }
         val survivor = assertNotNull(graph.tryLockingBy(-1))
@@ -151,6 +153,33 @@ class StripedShrinkTest : StripedRaceFixture() {
             acquired.release()
             assertEquals(1, graph.banksAtRest().size)
         }
+    }
+
+    @Test
+    fun anEmptySpareBecomingAnInteriorBankDoesNotSurviveTheDrain() = runBlocking {
+        val gate = Gate(2, 4)
+        val graph = gate.graph
+        val seed = assertNotNull(graph.tryLockingBy(1))
+        val head = List(7) { assertNotNull(graph.tryLockingBy(0)) }
+        val tail = List(7) { assertNotNull(graph.tryLockingBy(0)) }
+        val guard = assertNotNull(graph.tryLockingBy(4))
+        assertNull(graph.tryLockingBy(1))
+        seed.release()
+        val replacement = assertNotNull(graph.tryLockingBy(0))
+        val writer = onStripe(stripe) { graph.tryLockingBy(2) }
+        gate.whilePaused {
+            // The writer has passed every slot. The head is still full, so the empty tail stays.
+            tail.forEach(Lock::release)
+            guard.release()
+            assertEquals(2, graph.banksAtRest().size)
+        }
+        val owner = assertNotNull(writer.get(5, TimeUnit.SECONDS))
+        assertEquals(2, graph.banksAtRest().size)
+        head.forEach(Lock::release)
+        replacement.release()
+        assertTrue(graph.holdsOnly(owner))
+        owner.release()
+        assertEquals(1, graph.banksAtRest().size)
     }
 
     @Test

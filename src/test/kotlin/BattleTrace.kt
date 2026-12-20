@@ -46,6 +46,12 @@ internal fun StripedVertexMutex<*>.banksAtRest(): List<Any> = buildList {
     }
 }
 
+// A caller may retain a released Lock. Its bank must not keep the old suffix alive.
+internal fun checkDetached(bank: Any) {
+    check(bank.field("next") === bank && bank.field("bypass") == null)
+    check(bank.slots(bank.array("slots").length() / 8).all { it?.javaClass?.simpleName == "Retired" })
+}
+
 private fun StripedVertexMutex<*>.bankSlots(): List<Any?> {
     val bank = banksAtRest().single()
     return bank.slots(bank.array("slots").length() / 8)

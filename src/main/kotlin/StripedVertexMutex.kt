@@ -192,7 +192,14 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
     }
 
     private fun Bank<E>.successor(grow: Boolean = false): Bank<E>? {
-        val child = next ?: if (grow) append() else return null
+        val child = next ?: run {
+            if (!grow) return null
+            val added = append()
+            // The old tail could have emptied after reserve passed its last slot.
+            // Once it has a successor it no longer qualifies as a spare.
+            if (this !== first) trim(this)
+            added
+        }
         return if (child === this) seek(this, parent = false) else child
     }
 

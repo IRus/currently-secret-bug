@@ -9,12 +9,23 @@ class LazyGraphWaiterLincheckTest : WaiterScenarios(::LazyGraphMutex)
 class VertexGraphWaiterLincheckTest : WaiterScenarios(::VertexGraphMutex)
 class LazyVertexGraphWaiterLincheckTest : WaiterScenarios(::LazyVertexGraphMutex)
 class StripedVertexGraphWaiterLincheckTest : WaiterScenarios(::StripedVertexMutex)
+class StripedShrinkWaiterLincheckTest : WaiterScenarios(::StripedVertexMutex, separateBanks = true)
 
-abstract class WaiterScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
+abstract class WaiterScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>, separateBanks: Boolean = false) {
     private val mutex = create { a, b -> (a and b) != 0 }
-    private val left = checkNotNull(mutex.tryLockingBy(1))
-    private val right = checkNotNull(mutex.tryLockingBy(2))
+    private val left: Lock
+    private val right: Lock
     private var count = 0
+
+    init {
+        // Leave the two blockers alone in banks 2 and 3. Either release can retire a cursor.
+        val prefix = List(if (separateBanks) 8 else 0) { checkNotNull(mutex.tryLockingBy(0)) }
+        left = checkNotNull(mutex.tryLockingBy(1))
+        val gaps = List(if (separateBanks) 7 else 0) { checkNotNull(mutex.tryLockingBy(0)) }
+        right = checkNotNull(mutex.tryLockingBy(2))
+        prefix.forEach(Lock::release)
+        gaps.forEach(Lock::release)
+    }
 
     @Operation(runOnce = true)
     fun releaseLeft() = left.release()
