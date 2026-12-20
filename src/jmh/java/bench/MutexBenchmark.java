@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 public class MutexBenchmark {
     @State(Scope.Thread)
     public static class Subject {
-        @Param({"MY", "GRAPH"})
+        @Param({"MY", "GRAPH", "LAZY", "VERTEX", "HYBRID", "STRIPED"})
         public Implementation implementation;
         Workload workload;
 

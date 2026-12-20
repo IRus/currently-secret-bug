@@ -8,14 +8,23 @@ from pathlib import Path
 import subprocess
 from time import monotonic
 
+battle = ["MY", "GRAPH", "LAZY", "VERTEX", "HYBRID", "STRIPED"]
+comparisons = {
+    "lazy": ["MY", "GRAPH", "LAZY"],
+    "striped": ["HYBRID", "STRIPED"],
+    "my-striped": ["MY", "STRIPED"],
+    "hybrid": ["MY", "VERTEX", "LAZY", "HYBRID"],
+}
 parser = argparse.ArgumentParser()
-parser.add_argument("group", choices=["all", "cpu", "delay1", "delay10", "delay100", "paced"], default="all", nargs="?")
-parser.add_argument("--out", type=Path, default=Path("build/queue"))
+parser.add_argument("group", choices=["all", "battle", "cpu", "delay1", "delay10", "delay100", "paced", *comparisons], default="all", nargs="?")
+parser.add_argument("--out", type=Path, default=None)
 parser.add_argument("--rounds", type=int)
 parser.add_argument("--jobs", type=int, help="Override parallelism for delays")
 parser.add_argument("--resume", action="store_true", help="Keep existing cell files from an interrupted run")
 parser.add_argument("--verify", type=Path, help="Validate an aggregate CSV instead of running the benchmark")
 args = parser.parse_args()
+if args.out is None:
+    args.out = Path(f"build/queue-{args.group}" if args.group in comparisons or args.group == "battle" else "build/queue")
 if any(value is not None and value < 1 for value in (args.jobs, args.rounds)):
     parser.error("--jobs and --rounds must be positive")
 
@@ -64,15 +73,35 @@ def matrix(delay, paced):
     rounds = args.rounds or (2 if delay else 3)
     profiles = ["PACED"] if paced else ["HOT", "MASKS", "KEYS"]
     levels = [64] if paced else [1024, 256, 64, 8]
-    for r, cpu, profile, n in product(range(1, rounds + 1), durations, profiles, levels):
-        for impl in (["MY", "GRAPH"] if r % 2 else ["GRAPH", "MY"]):
+    for i, (r, cpu, profile, n) in enumerate(product(range(1, rounds + 1), durations, profiles, levels)):
+        if args.group == "battle":
+            # Reverse round two and rotate the starting point across workloads.
+            order = battle if r % 2 else battle[::-1]
+            offset = ((i % (len(profiles) * len(levels) * len(durations))) + r - 1) % len(order)
+            order = order[offset:] + order[:offset]
+        else:
+            order = ["MY", "GRAPH"] if r % 2 else ["GRAPH", "MY"]
+        for impl in order:
             yield r, profile, n, cpu, delay, impl
 
 
+def comparison(implementations):
+    # Keep the original two-way dataset reproducible. Rotate launch order for this experiment.
+    for i in range(args.rounds or 3):
+        for profile in ("KEYS", "MASKS", "HOT"):
+            for cpu in (10_000, 100, 1_000, 100_000, 0):
+                levels = (1024, 256, 64, 8) if profile == "KEYS" and cpu == 10_000 else (1024,)
+                for n, impl in product(levels, implementations):
+                    yield i + 1, profile, n, cpu, 0 if cpu else 1, impl
+        implementations = implementations[1:] + implementations[:1]
+
+
 groups = []
+if args.group in comparisons:
+    groups.append((list(comparison(comparisons[args.group])), 1))
 for group, delay, jobs in [("delay100", 100, 12), ("delay10", 10, 4), ("delay1", 1, 1),
                            ("cpu", 0, 1), ("paced", 0, 1)]:
-    if args.group not in ("all", group):
+    if args.group not in ("all", group) and not (args.group == "battle" and group != "paced"):
         continue
     cells = list(matrix(delay, group == "paced"))
     if delay:

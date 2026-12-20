@@ -1,6 +1,10 @@
 package bench
 
 import GraphMutex
+import LazyGraphMutex
+import LazyVertexGraphMutex
+import VertexGraphMutex
+import StripedVertexMutex
 import Mutex
 import MyMutex
 import kotlinx.coroutines.CompletableDeferred
@@ -14,15 +18,19 @@ import kotlinx.coroutines.withTimeout
 import withLockFor
 
 enum class Implementation {
-    MY, GRAPH;
+    MY, GRAPH, LAZY, VERTEX, HYBRID, STRIPED;
 
     fun create(relation: (Int, Int) -> Boolean): Mutex<Int> = when (this) {
         MY -> MyMutex(relation)
         GRAPH -> GraphMutex(relation)
+        LAZY -> LazyGraphMutex(relation)
+        VERTEX -> VertexGraphMutex(relation)
+        HYBRID -> LazyVertexGraphMutex(relation)
+        STRIPED -> StripedVertexMutex(relation)
     }
 }
 
-class Workload(implementation: Implementation) {
+class Workload @JvmOverloads constructor(implementation: Implementation, tryOwners: Boolean = false) {
     companion object {
         const val WORKERS = 7
         const val REPEATS = 512
@@ -35,7 +43,10 @@ class Workload(implementation: Implementation) {
     private val wildcard = implementation.create { a, b -> a == 0 || b == 0 || a == b }
     private val busy = implementation.create { a, b -> a == b }.apply { checkNotNull(tryLockingBy(0)) }
     private val many = implementation.create { a, b -> a == b }.apply {
-        repeat(32) { checkNotNull(tryLockingBy(it)) }
+        // Vertex scans in slot order. Use await for sequential slots and put key 0 last.
+        val keys = if (implementation == Implementation.VERTEX) 31 downTo 0 else 0..31
+        if (tryOwners) for (key in keys) checkNotNull(tryLockingBy(key))
+        else runBlocking { for (key in keys) awaitLockBy(key) }
     }
 
     fun uncontended() = checkNotNull(custom.tryLockingBy(0)).release()

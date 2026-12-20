@@ -3,8 +3,15 @@ import kotlin.test.Test
 
 class MutexLincheckTest : MutexScenarios(::MyMutex)
 class GraphMutexLincheckTest : MutexScenarios(::GraphMutex)
+class LazyGraphMutexLincheckTest : MutexScenarios(::LazyGraphMutex)
+class VertexGraphMutexLincheckTest : MutexScenarios(::VertexGraphMutex, checkProgress = true)
+class LazyVertexGraphMutexLincheckTest : MutexScenarios(::LazyVertexGraphMutex, checkProgress = true)
+class StripedVertexMutexLincheckTest : MutexScenarios(::StripedVertexMutex, checkProgress = true)
 
-abstract class MutexScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
+abstract class MutexScenarios(
+    create: ((Int, Int) -> Boolean) -> Mutex<Int>,
+    private val checkProgress: Boolean = false,
+) {
     private val mutex = create { a, b -> (a and b) != 0 }
     private val locks = arrayOfNulls<Lock>(4)
 
@@ -52,7 +59,7 @@ abstract class MutexScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
     @Test
     fun tryAndReleaseStress() = checkScenarios(useStress = true)
 
-    private fun checkScenarios(useStress: Boolean) = runLincheck(this::class, useStress) {
+    private fun checkScenarios(useStress: Boolean) = runLincheck(this::class, useStress, checkProgress = checkProgress) {
         sequentialSpecification = Spec::class.java
         threads = 3
         operationsPerThread = 2
