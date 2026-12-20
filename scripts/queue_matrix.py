@@ -11,6 +11,7 @@ from time import monotonic
 comparisons = {
     "lazy": ["MY", "GRAPH", "LAZY"],
     "striped": ["HYBRID", "STRIPED"],
+    "my-striped": ["MY", "STRIPED"],
     "hybrid": ["MY", "VERTEX", "LAZY", "HYBRID"],
 }
 parser = argparse.ArgumentParser()

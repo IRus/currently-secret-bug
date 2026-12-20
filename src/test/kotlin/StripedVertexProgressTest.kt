@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Timeout
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicIntegerArray
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -41,12 +41,12 @@ class StripedVertexProgressTest {
 
     @Test
     fun compatibleClaimsScanTheQueueOnlyOnce() = runBlocking {
-        suspend fun visitsToOldest(create: ((Int, Int) -> Boolean) -> Mutex<Int>): Int {
+        suspend fun visitsPerOwner(create: ((Int, Int) -> Boolean) -> Mutex<Int>): List<Int> {
             val arrivals = CountDownLatch(8)
-            val visits = AtomicInteger()
+            val visits = AtomicIntegerArray(32)
             val graph = create { x, y ->
+                if (x >= 32 && y < 32) visits.incrementAndGet(y)
                 if (x >= 32 && y == 0) {
-                    visits.incrementAndGet()
                     arrivals.countDown()
                     check(arrivals.await(5, TimeUnit.SECONDS))
                 }
@@ -57,12 +57,14 @@ class StripedVertexProgressTest {
             val locks = attempts.map { assertNotNull(it.await()) }
             locks.forEach(Lock::release)
             owners.forEach(Lock::release)
-            return visits.get()
+            return List(32) { visits.get(it) }
         }
         // All eight scans reach key zero before the first publication. With one queue
-        // position, at least the seven losers must visit zero a second time.
-        assertTrue(visitsToOldest(::LazyVertexGraphMutex) >= 15)
-        assertEquals(8, visitsToOldest(::StripedVertexMutex))
+        // position, at least the seven losers must revisit the whole prefix.
+        assertTrue(visitsPerOwner(::LazyVertexGraphMutex).all { it >= 15 })
+        assertEquals(List(32) { 8 }, visitsPerOwner(::StripedVertexMutex))
+        // MyMutex also skips the checked suffix while its boundary stays live.
+        assertEquals(List(32) { 8 }, visitsPerOwner(::MyMutex))
     }
 
     @Test
