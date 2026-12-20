@@ -138,12 +138,12 @@ class DiagramTraceTest {
     @Test
     fun pageMatchesBothImplementations() {
         val frames = scenarios.joinToString(",\n", "[\n", "\n]", transform = ::record)
-        val html = File("docs/index.html").readText()
+        val html = File("docs/operations.html").readText()
         val embedded = html.substringAfter("""<script type="application/json" id="frames">""")
             .substringBefore("</script>").trim()
         if (embedded != frames) {
             File("build/diagram-frames.json").writeText(frames)
-            error("Replace the frames JSON in docs/index.html with build/diagram-frames.json and rerun the test")
+            error("Replace the frames JSON in docs/operations.html with build/diagram-frames.json and rerun the test")
         }
     }
 }

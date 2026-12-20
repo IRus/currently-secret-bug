@@ -31,7 +31,7 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
-    inputs.file("docs/index.html")
+    inputs.file("docs/operations.html")
 }
 
 tasks.register<JavaExec>("jmh") {
