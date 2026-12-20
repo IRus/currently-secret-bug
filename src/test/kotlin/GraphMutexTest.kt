@@ -16,7 +16,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
-class GraphMutexTest : MutexContractTest(::GraphMutex) {
+abstract class GraphMutexContractTest : MutexContractTest() {
     @Test
     fun queuedRequestsMatchTheOrderedConflictGraph() = runBlocking {
         // Unconfined dispatch makes grants observable immediately after each mutation.
@@ -43,7 +43,7 @@ class GraphMutexTest : MutexContractTest(::GraphMutex) {
 
     @Test
     fun selfCompatibleRequestsAndNullKeys() = runBlocking {
-        val rw = GraphMutex<String?> { a, b -> a != null || b != null }
+        val rw = create<String?> { a, b -> a != null || b != null }
         val reader = rw.awaitLockBy(null)
         val other = assertNotNull(rw.tryLockingBy(null))
         val writer = async(start = UNDISPATCHED) { rw.awaitLockBy("write") }
@@ -56,7 +56,7 @@ class GraphMutexTest : MutexContractTest(::GraphMutex) {
 
     @Test
     fun cancellationAndFanOutCrossWordBoundaries() = runBlocking {
-        val graph = GraphMutex<Int> { a, b -> a == b || a == -1 || b == -1 }
+        val graph = create<Int> { a, b -> a == b || a == -1 || b == -1 }
         val owners = List(130) { graph.awaitLockBy(it) }
         val all = async(start = UNDISPATCHED) { graph.awaitLockBy(-1) }
         val waiting = List(130) { key ->
@@ -141,7 +141,7 @@ class GraphMutexTest : MutexContractTest(::GraphMutex) {
         data class Key(val id: Int)
         val left = Key(1)
         val right = left.copy()
-        val identity = GraphMutex<Key> { a, b -> a === b }
+        val identity = create<Key> { a, b -> a === b }
         val first = assertNotNull(identity.tryLockingBy(left))
         val second = assertNotNull(identity.tryLockingBy(right))
         first.release()
@@ -149,4 +149,8 @@ class GraphMutexTest : MutexContractTest(::GraphMutex) {
         assertNotNull(identity.tryLockingBy(left)).release()
         second.release()
     }
+}
+
+class GraphMutexTest : GraphMutexContractTest() {
+    override fun <T> create(relation: (T, T) -> Boolean) = GraphMutex(relation)
 }

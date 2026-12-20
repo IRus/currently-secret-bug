@@ -10,6 +10,7 @@ import kotlin.test.Test
 
 class CancellationLincheckTest : CancellationScenarios(::MyMutex)
 class GraphCancellationLincheckTest : CancellationScenarios(::GraphMutex)
+class LazyGraphCancellationLincheckTest : CancellationScenarios(::LazyGraphMutex)
 
 abstract class CancellationScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
     private val mutex = create { a, b -> (a and b) != 0 }
@@ -40,6 +41,7 @@ abstract class CancellationScenarios(create: ((Int, Int) -> Boolean) -> Mutex<In
     @Operation
     fun retained(): Boolean {
         // Only the first owner and at most one dependency can remain after both actors finish.
+        if (mutex is LazyGraphMutex) return !mutex.holdsOnly(first)
         if (mutex is GraphMutex) return !mutex.holdsOnly(first)
         check(mutex is MyMutex)
         val owner = checkNotNull(mutex.head.load().node.nodeOrNull())

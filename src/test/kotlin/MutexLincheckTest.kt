@@ -3,6 +3,7 @@ import kotlin.test.Test
 
 class MutexLincheckTest : MutexScenarios(::MyMutex)
 class GraphMutexLincheckTest : MutexScenarios(::GraphMutex)
+class LazyGraphMutexLincheckTest : MutexScenarios(::LazyGraphMutex)
 
 abstract class MutexScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
     private val mutex = create { a, b -> (a and b) != 0 }

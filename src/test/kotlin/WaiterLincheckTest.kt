@@ -5,6 +5,7 @@ import kotlin.test.Test
 
 class WaiterLincheckTest : WaiterScenarios(::MyMutex)
 class GraphWaiterLincheckTest : WaiterScenarios(::GraphMutex)
+class LazyGraphWaiterLincheckTest : WaiterScenarios(::LazyGraphMutex)
 
 abstract class WaiterScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
     private val mutex = create { a, b -> (a and b) != 0 }

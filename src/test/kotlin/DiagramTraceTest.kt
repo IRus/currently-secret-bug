@@ -61,6 +61,31 @@ class DiagramTraceTest {
         trace(GraphMutex(relation), keys = 1, lastChecks = 2, rows = 0)
         trace(MyMutex(relation), keys = 8, lastChecks = 16)
         trace(GraphMutex(relation), keys = 8, lastChecks = 1031, rows = 1016)
+        trace(LazyGraphMutex(relation), keys = 1, lastChecks = 2)
+        trace(LazyGraphMutex(relation), keys = 8, lastChecks = 16)
+    }
+
+    @Test
+    fun fanOutDefersScanningTheCompatiblePrefixUntilRelease() = runBlocking {
+        var checks = 0
+        val relation = { a: Int, b: Int ->
+            checks++
+            a == b || (a == -1 && b >= 32) || (b == -1 && a >= 32)
+        }
+        suspend fun trace(mutex: Mutex<Int>, expected: Int) {
+            val prefix = List(32) { mutex.awaitLockBy(it) }
+            val gate = mutex.awaitLockBy(-1)
+            val children = List(32) { i ->
+                async(start = UNDISPATCHED) { mutex.awaitLockBy(32 + i) }
+            }
+            checks = 0
+            gate.release()
+            assertEquals(expected, checks)
+            withTimeout(1_000) { children.forEach { it.await().release() } }
+            prefix.forEach(Lock::release)
+        }
+        trace(GraphMutex(relation), expected = 32)
+        trace(LazyGraphMutex(relation), expected = 32 * 32)
     }
 
     private fun record(steps: List<Op>) = runBlocking {
