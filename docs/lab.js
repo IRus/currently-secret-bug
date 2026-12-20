@@ -35,7 +35,7 @@ const cases = {
   'conflict-4': ['Отказ на 32-й проверке · 4 потока','Четыре потока запрашивают один занятый ключ. Он последний в порядке обхода 32 владельцев через await.'],
   'conflict-1': ['Отказ на 32-й проверке · 1 поток','Один поток запрашивает занятый ключ. Он последний в порядке обхода 32 владельцев через await.'],
   uncontended: ['Пустой мьютекс','Один поток без конкурентов вызывает tryLockingBy и сразу освобождает полученный Lock.'],
-  rejected: ['Отказ на первом владельце','Владелец вошёл через try. Один поток повторно запрашивает занятый ключ.'],
+  rejected: ['Повторный отказ · один ключ','Один поток удерживает ключ через try и снова запрашивает его.'],
   backlog: ['Цепочка из 128 запросов','После освобождения одного ключа 128 корутин входят по очереди.'],
   fanOut: ['128 пробуждений сразу','Один владелец блокирует 128 разных ключей. После освобождения могут войти все.'],
   shared: ['7 корутин · общий ключ','Семь корутин на Dispatchers.Default выполняют по 512 инкрементов под блокировкой одного ключа.'],
@@ -43,10 +43,11 @@ const cases = {
   masks: ['7 корутин · маски','Семь корутин используют пересекающиеся маски 1…7. У каждой по 512 инкрементов на Dispatchers.Default.']
 };
 const defaults = {profile:'MASKS',duration:'c100',n:'1024',metric:'ops_sec',focus:'STRIPED',scale:'linear',
-  map:'best',rival:'STRIPED',base:'MY',test:'compatible-8',jmetric:'score',jf:'STRIPED',jb:'MY',story:'0',step:'3',left:'GRAPH',right:'STRIPED'};
+  map:'best',rival:'STRIPED',base:'MY',test:'compatible-8',jmetric:'score',jf:'STRIPED',jb:'MY',workers:'1',unit:'ns_op',
+  story:'0',step:'3',left:'GRAPH',right:'STRIPED'};
 const allowed = {profile:Object.keys(profiles),duration:Object.keys(durations),n:levels.map(String),metric:Object.keys(metrics),
   focus:ids,scale:['linear','log'],map:['best','ratio'],rival:ids,base:ids,test:Object.keys(cases),jmetric:['score','alloc'],jf:ids,jb:ids,
-  story:['0','1','2','3','4','5'],step:Array.from({length:9},(_,i)=>String(i)),left:ids,right:ids};
+  workers:['1','8'],unit:['ns_op','bytes_op'],story:['0','1','2','3','4','5','6'],step:Array.from({length:9},(_,i)=>String(i)),left:ids,right:ids};
 const label=id=>algorithms[id].label;
 const names=Object.fromEntries(ids.map(id=>[id,label(id)]));
 const query = new URLSearchParams(location.search);
@@ -119,7 +120,7 @@ async function load(url,type='text') {
   if(!res.ok) throw Error(url+' '+res.status);
   return res[type]();
 }
-// These two exported files have fixed identifiers and numeric fields without quoted commas.
+// The exported files have fixed identifiers and numeric fields without quoted commas.
 function csv(source) {
   const [header,...rows]=source.trim().split(/\r?\n/);
   const fields=header.split(',');
@@ -440,7 +441,7 @@ function initJmh(text){
   const factor=(test,a,b)=>'В '+number(mean(test,a)/mean(test,b),2)+' раза';
   const findings=[
     ['compatible-8','STRIPED','Совместимые · 8 потоков',factor('compatible-8','STRIPED','MY')+' быстрее','Striped против MyMutex'],
-    ['rejected','STRIPED','Отказ · 1 владелец',factor('rejected','STRIPED','MY')+' дольше','Striped '+number(mean('rejected','STRIPED','bytes_op'))+' Б · MyMutex ≈ 0 Б'],
+    ['rejected','STRIPED','Отказ · Striped',number(mean('rejected','STRIPED'),2)+' нс','MyMutex · '+number(mean('rejected','MY'),2)+' нс'],
     ['backlog','LAZY','Очередь · 128 запросов',factor('backlog','VERTEX','LAZY')+' быстрее','Lazy против Vertex']
   ];
   $('findings').innerHTML=findings.map(([test,id,title,score,detail])=>
@@ -457,6 +458,60 @@ function initJmh(text){
   };
   renderJ();
 }
+function initRejections(text) {
+  const scenarios={
+    local:'Отказ · свой поток',
+    foreign:'Отказ · другой поток',
+    foreignLast:'Отказ · владелец в ячейке 7',
+    rotating:'Отказ · 32 ключа по кругу',
+    mixed:'Отказ и успех по очереди · 32 ключа',
+    cycle:'Захват → отказ → освобождение',
+    displaced:'Тот же цикл · первая ячейка занята другим ключом',
+    occasional:'Цикл с занятой ячейкой и ещё два успешных захвата',
+    compatible:'Свободный ключ у каждого потока',
+    table:'Захват при 32 владельцах через try',
+    afterMiss:'Захват после отказа · 32 занятых ключа',
+    afterRotation:'Захват после отказов на двух разных ключах из 32',
+    queue:'Захват при 32 владельцах через await',
+    queueMiss:'Отказ на 32-й проверке в очереди'
+  };
+  const series=group(csv(text),r=>r.scenario+'-'+r.threads+'-'+r.variant);
+  function sample(name,variant){
+    const runs=group(series.get(name+'-'+state.workers+'-'+variant),r=>r.round);
+    if(runs.size!==6)throw Error('Missing JMH fork');
+    return stats([...runs.values()].map(run=>{
+      if(run.length!==5)throw Error('Missing JMH iteration');
+      return run.reduce((sum,r)=>sum+Number(r[state.unit]),0)/run.length;
+    }));
+  }
+  function render(){
+    mark('trial-threads',state.workers);
+    mark('trial-unit',state.unit);
+    const metric=state.unit==='ns_op'?'time':'bytes_op';
+    const rows=[];
+    for(const [name,title] of Object.entries(scenarios)){
+      if(!series.has(name+'-'+state.workers+'-before'))continue;
+      const data=['before','after','my'].map(variant=>sample(name,variant));
+      const max=Math.max(.01,...data.map(r=>r.hi));
+      const scale=x=>x<.01?0:100*x/max;
+      const cells=data.map(({v,lo,hi})=>{
+        const range=fmt(lo,metric)+' — '+fmt(hi,metric);
+        return `<td title="${range}"><span>${fmt(v,metric)}</span>
+          <div class="trial-bar" aria-hidden="true" style="--v:${scale(v)}%;--lo:${scale(lo)}%;--hi:${scale(hi)}%"></div></td>`;
+      });
+      const nameInRow=name==='foreign'&&state.workers==='8'?'Отказ · владелец в ячейке 0':title;
+      rows.push(`<tr><th scope="row">${nameInRow}</th>${cells.join('')}</tr>`);
+    }
+    $('trial-table').innerHTML=table([metric==='time'?'↓ нс/оп':'↓ Б/оп','До','После','MyMutex'],rows);
+    $('trial-explain').textContent=state.workers==='8'
+      ? 'После публикации проверка идёт от ячейки 0 к 7. До встречи с владельцем в конце таблицы потоки могут отозвать заявки друг друга. Повторные публикации увеличивают время и расход памяти.'
+      : 'Два дополнительных успеха сбрасывают поиск в каждом цикле. В этом режиме Striped выделяет 216 Б за цикл — четыре заявки по 48 Б и 24 Б на состояние поиска.';
+    save();
+  }
+  segments('trial-threads',{'1':'1 поток','8':'8 потоков'},'workers',render);
+  segments('trial-unit',{ns_op:'Время',bytes_op:'Аллокации'},'unit',render);
+  render();
+}
 $('sources').innerHTML=[
   ['src/main/kotlin/main.kt#L22-L48','API'],['src/test/kotlin/LincheckRunner.kt','Lincheck Stress и Model Checking'],
   ['src/jmh/kotlin/bench/QueueBench.kt','Очередь'],['src/jmh/kotlin/bench/Workload.kt','Нагрузки JMH'],
@@ -464,8 +519,9 @@ $('sources').innerHTML=[
 ].map(([path,title])=>`<a href="${repo+path}">${title} ↗</a>`).join('');
 
 const ready=Promise.all([
-  load('battle.csv').then(initQueue).catch(e=>{console.error(e);fail('Не удалось прочитать замеры очереди.')}),
-  load('jmh.csv').then(initJmh).catch(e=>{console.error(e);fail('Не удалось прочитать результаты JMH.')})
+  load('battle.csv?v=3').then(initQueue).catch(e=>{console.error(e);fail('Не удалось прочитать замеры очереди.')}),
+  load('jmh.csv?v=3').then(initJmh).catch(e=>{console.error(e);fail('Не удалось прочитать результаты JMH.')}),
+  load('rejection.csv?v=3').then(initRejections).catch(e=>{console.error(e);fail('Не удалось сравнить версии Striped.')})
 ]);
 
 function renderGrid(alloc){

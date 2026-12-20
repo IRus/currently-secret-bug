@@ -6,9 +6,9 @@
   <meta name="description" content="Шесть реализаций мьютекса для корутин Kotlin. Сравнение скорости, ожидания и аллокаций. Пошаговые схемы по снимкам JVM.">
   <title>Какой мьютекс быстрее? · Mutex Lab</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23152031'/%3E%3Cpath d='M6 22V10l10 12 10-12v12' stroke='%237ff6bd' fill='none' stroke-width='3'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="lab.css?v=2">
-  <script defer src="lab.js?v=2"></script>
-  <script defer src="structures.js?v=2"></script>
+  <link rel="stylesheet" href="lab.css?v=3">
+  <script defer src="lab.js?v=3"></script>
+  <script defer src="structures.js?v=3"></script>
 </head>
 <body>
   <a class="skip" href="#results">Перейти к результатам</a>
@@ -33,6 +33,7 @@
         <div class="kicker"><i></i> Kotlin / JVM <span>·</span> Apple M4 Max</div>
         <h1>Какой мьютекс быстрее?</h1>
         <p>Шесть реализаций одного API. Запрос ждёт конфликтующих предшественников, даже если они сами в очереди.</p>
+        <p>Очередь и карта — <a href="https://github.com/IRus/currently-secret-bug/tree/7cffd7f9abb980fec8c4c17e35d82b7a4b667ebc">до оптимизации Striped</a>. <a href="#rejection">Сравнение версий в JMH ↓</a></p>
       </div>
       <button id="share" type="button" class="outline" aria-label="Скопировать ссылку с выбором нагрузки">
         <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 6.5l2-2a4 4 0 0 1 5.7 5.7l-2 2M12 13.5l-2 2a4 4 0 0 1-5.7-5.7l2-2M7 13l6-6"/></svg>
@@ -95,7 +96,7 @@
             <p>Без освобождений на одном ресурсе обе попытки, <code>try</code> и <code>await</code>, упираются в соседа.</p>
             <p>При чередовании восьми ключей <code>try</code> останавливается на восьмой проверке. В <code>await</code> Lazy повторяет этот путь. Graph обходит всех 1023 предшественников. К первому освобождению накопится 1016 строк битов.</p>
             <p>Для пробуждения 32 запросов за 32 совместимыми предшественниками Graph делает 32 проверки, Lazy — 1024.</p>
-            <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/DiagramTraceTest.kt#L29-L83">Оба теста ↗</a>
+            <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/DiagramTraceTest.kt#L30-L84">Оба теста ↗</a>
           </div>
         </div>
       </details>
@@ -119,7 +120,7 @@
     </section>
     <section class="block" id="jmh">
       <div class="block-head"><div><div class="kicker">02 / JMH</div><h2>Стоимость операций</h2></div>
-        <a class="download" href="jmh.csv" download>Итерации JMH · CSV ↓</a>
+        <div class="trial-links"><a href="#rejection">Striped до и после ↓</a><a href="jmh.csv" download>CSV ↓</a></div>
       </div>
       <div class="surface">
         <div class="findings" id="findings" role="group" aria-label="Сценарии с разными лидерами"></div>
@@ -148,10 +149,34 @@
         </details>
         <details><summary>Числа, погрешность и аллокации</summary><div id="j-table" class="detail-body table-wrap"></div></details>
       </div>
+      <section id="rejection" class="surface" aria-labelledby="rejection-title">
+        <div class="title-row">
+          <h3 id="rejection-title">Striped · цена отказа</h3>
+          <a class="download" href="rejection.csv" download>CSV ↓</a>
+        </div>
+        <p class="explain">При повторном конфликте с тем же владельцем <code>try</code> отказывает до создания заявки. После его выхода или конфликта с другим владельцем Striped проверяет занятые ячейки по пути к свободной. Поиск отключается при <code>await</code> или после двух успехов подряд у потока, который его включил.</p>
+        <p class="explain">Два поля с <code>VarHandle</code> вместо двух <code>AtomicReference</code> сократили заявку с 80 до 48 Б.</p>
+        <div class="trial-options">
+          <div class="seg" id="trial-threads" role="group" aria-label="Потоки в сравнении версий"></div>
+          <div class="seg" id="trial-unit" role="group" aria-label="Метрика сравнения версий"></div>
+        </div>
+        <div id="trial-table"></div>
+        <p id="trial-explain" class="explain"></p>
+        <p class="note">Шкала своя для каждой строки. Полоса — медиана средних по шести JVM, отрезок — их разброс. Отдельная серия JMH охватывает все шесть порядков запуска. На JVM три прогрева и пять замеров по 500 мс.</p>
+        <div class="trial-links">
+          <a id="trial-story" href="?story=6&amp;step=2&amp;left=MY#structures">Два отказа по шагам ↓</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/7cffd7f9abb980fec8c4c17e35d82b7a4b667ebc/src/main/kotlin/StripedVertexMutex.kt">До ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/main/kotlin/StripedVertexMutex.kt">После ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/StripedVertexProgressTest.kt">Проверки гонок ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/StripedRejectionLincheckTest.kt">Lincheck ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/tree/main/src/jmh/java/bench">Сценарии ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/main/scripts/rejection_ab.py">Скрипт ↗</a>
+        </div>
+      </section>
     </section>
     <section id="structures" class="block">
       <div class="block-head"><div><div class="kicker">03 / Снимки JVM</div><h2>Одна очередь, шесть структур</h2></div>
-        <a href="traces.json" download>39 шагов · JSON ↓</a>
+        <a href="traces.json" download>47 шагов · JSON ↓</a>
       </div>
       <p class="lead">В скобках — маска ресурсов. Конфликт возникает при <code>(a and b) != 0</code>. Стрелки показывают сохранённые зависимости.</p>
       <div class="surface walkthrough">
@@ -175,7 +200,7 @@
           <div class="detail-body explain">
             <p>В <code>occupied</code> единица означает занятый слот. В <code>D.blockers</code> под тем же индексом она означает, что D ждёт его владельца. Освобождение обнуляет столбец. Пустая строка разрешает вход. Пунктир — зависимость без готовой строки.</p>
             <p>У Graph видны первые пять битов растущего BitSet. У Vertex, Hybrid и Striped на странице восемь позиций. В тесте Striped перебирает ячейки с нулевой.</p>
-            <p>Кадры сняты после операций с немедленным возобновлением корутин. Параллельные CAS между кадрами не видны.</p>
+            <p>Кадры сняты после операций с немедленным возобновлением корутин. У Striped при каждом вызове предиката дополнительно записан номер ячейки заявки. Пунктирная рамка показывает её до отказа.</p>
           </div>
         </details>
       </div>
@@ -199,6 +224,7 @@
 python3 scripts/queue_matrix.py battle
 sh scripts/battle_jmh.sh
 python3 scripts/battle_results.py
+python3 scripts/rejection_ab.py
 python3 scripts/battle_results.py --verify</code></pre>
           <p class="note">Последняя команда проверяет опубликованные CSV без повторного запуска бенчмарков.</p>
         </div>

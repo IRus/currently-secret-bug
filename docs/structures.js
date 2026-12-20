@@ -28,8 +28,8 @@ const guide = {
   ],
   STRIPED: [
     'Для try выделена таблица, для await — очередь с прямыми подписками.',
-    'Свободные ячейки используются повторно и заполняются параллельно.',
-    'До проверки конфликтов в таблице создаётся вершина. Таблица сохраняет пиковую ёмкость.'
+    'Потоки занимают разные ячейки. Повторный отказ возможен без записи в таблицу.',
+    'Первый конфликт может потребовать заявки. Таблица сохраняет пиковую ёмкость.'
   ]
 };
 function source(id){
@@ -54,7 +54,8 @@ const stories=[
   ['Два пробуждения и повторный release',2],
   ['Отложенная проверка соседа',2],
   ['Пересекающиеся ресурсы',4],
-  ['Передача между очередью и таблицей',3]
+  ['Передача между очередью и таблицей',3],
+  ['Первый и повторный отказ',2]
 ];
 let snapshots, timer;
 function opText([op,id,mask]){
@@ -118,7 +119,7 @@ function graph(frame,id,side) {
 function memory(frame,id) {
   const data=frame[id];
   const cls=k=>k==='.'?'free':k==='-'?'retired':frame.waiting.includes(k)?'pending':'own';
-  const chip=k=>`<span class="cell ${cls(k)}">${k==='.'?'·':k==='-'?'×':k}</span>`;
+  const chip=k=>`<span class="cell ${cls(k)}${k===data.probe?' cached':''}">${k==='.'?'·':k==='-'?'×':k}</span>`;
   const chain=data.chain?`<div class="chain"><code>${id==='MY'?'head':'newest'} → </code>${[...data.chain].map(chip).join('<span class="arrow">⇄</span>')}</div>`:'';
   let content=chain;
   const row=(name,cells)=>`<div class="memrow"><code>${name}</code>${cells}</div>`;
@@ -134,8 +135,17 @@ function memory(frame,id) {
     else if(!Object.keys(data.rows).length)content+='<p class="code-note">Готовых строк blockers нет</p>';
   }
   if(data.page) {
+    const request=frame.op[1];
+    const slot=data.checkSlots?.find(i=>i>=0);
+    const claim=slot!==undefined&&!(request in frame.live)?row('проверка',[...data.bank].map((k,i)=>
+      i===slot?`<span class="cell tentative">${request}</span>`:chip(k)).join('')):'';
     content+=`<div class="memgrid">${indices(8)}${row(data.bank?'await':'страница',[...data.page].map(chip).join(''))}
-      ${data.bank?row('try',[...data.bank].map(chip).join('')):''}</div>`;
+      ${claim}${data.bank?row('try',[...data.bank].map(chip).join('')):''}</div>`;
+    if(data.probe){
+      const probe=data.probe.startsWith('scan')?'поиск до свободной ячейки · успехов подряд '+data.probe.at(-1)+'/2':
+        `владелец ${data.probe} в try[${data.bank.indexOf(data.probe)}]`;
+      content+=`<p class="code-note">probe → ${probe}</p>`;
+    }
   }
   if(id==='VERTEX'){
     const tickets=Object.entries(data.tickets).map(([k,n])=>k+' #'+n).join(', ');
@@ -170,13 +180,24 @@ function explain(frame,id,prev) {
     const fromTable=added.filter(e=>data.bank.includes(e[1]));
     if(fromTable.length)changed.push('Зависимость от владельца в таблице try');
   }
+  if(id==='STRIPED'&&data.checkSlots){
+    const slot=data.checkSlots.find(i=>i>=0);
+    if(!(frame.op[1] in frame.live)){
+      changed.push(slot===undefined?'Отказ без публикации заявки.':`При отказе ячейка ${slot} освобождена.`);
+    }else if(prev?.STRIPED.probe?.startsWith('scan')){
+      changed.push(data.probe?'После публикации нужна повторная проверка на случай смены владельца.':
+        'Второй успех подряд отключил предварительный поиск.');
+    }
+  }
   return changed.join('<br>');
 }
 function showView(frame,prev,side,masks) {
   const id=state[side], data=frame[id];
-  const checks=data.checks.map(([x,y])=>{
+  const publication=data.checkSlots?.findIndex(i=>i>=0);
+  const checks=data.checks.map(([x,y],i)=>{
     const conflict=masks[x]&masks[y];
-    return `<span class="test-pair ${conflict?'hit':''}">${x} ${conflict?'×':'✓'} ${y}</span>`;
+    const marker=i===publication?`<span class="published">+ try[${data.checkSlots[i]}]</span>`:'';
+    return marker+`<span class="test-pair ${conflict?'hit':''}">${x} ${conflict?'×':'✓'} ${y}</span>`;
   }).join('');
   const delta=explain(frame,id,prev);
   $('view-'+side).innerHTML=`<div class="checks"><b>Проверок · ${data.checks.length}</b> ${checks}</div>
@@ -211,6 +232,14 @@ function showStep() {
 }
 function initStories(data) {
   snapshots=data;
+  $('trial-story').onclick=e=>{
+    if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+    e.preventDefault();
+    stopPlay();
+    Object.assign(state,{story:'6',step:'2',left:'MY',right:'STRIPED'});
+    showStep();
+    jump('structures');
+  };
   const choices=Object.fromEntries(ids.map(id=>[id,algorithms[id].name]));
   select('story',stories.map(s=>s[0]),'story',()=>{
     stopPlay();state.step=String(stories[state.story][1]);showStep();
@@ -239,7 +268,7 @@ function initStories(data) {
   };
   switchView('left');
 }
-Promise.all([ready,load('traces.json','json').then(initStories)]).then(()=>{
+Promise.all([ready,load('traces.json?v=3','json').then(initStories)]).then(()=>{
   const hash=location.hash.slice(1);
   if(hash && $(hash)) $(hash).scrollIntoView();
 }).catch(e=>{console.error(e);fail('Не удалось показать шаги алгоритмов.')});
