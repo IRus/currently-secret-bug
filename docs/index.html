@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Сравните по шагам, как MyMutex и GraphMutex регистрируют запросы корутин, разрешают конфликты и обрабатывают отмену.">
+<title>MyMutex и GraphMutex — операции по шагам</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: #f5f6fa; --panel: #fff; --ink: #172640; --dim: #506078; --rule: #d7dfea;
+    --accent: #4439bd; --focus: #edeaff; --line: #657693; --blue: #016a96;
+    --run: #006955; --mint: #d9f6ec; --wait: #984606; --sand: #fff0d6;
+    --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #101723; --panel: #192334; --ink: #eef4ff; --dim: #b6c1d5; --rule: #394860;
+      --accent: #c1baff; --focus: #322e59; --line: #95a7c3; --blue: #77d7fe;
+      --run: #7be8c3; --mint: #123f39; --wait: #ffbf78; --sand: #49321e;
+    }
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.48 system-ui, sans-serif }
+  main { width: min(1220px, 96%); margin: 18px auto }
+  h1, h2, p { margin: 0 }
+  h1 { font-size: clamp(24px, 3.2vw, 34px); letter-spacing: -.04em; line-height: 1.18 }
+  h2 { font-size: 21px; letter-spacing: -.025em }
+  code { font: .94em var(--mono) }
+  a { color: var(--accent); text-underline-offset: .2em }
+  .intro, footer, .head, .tools, nav, .legend, .event { display: flex; flex-wrap: wrap; align-items: center; gap: 12px }
+  .intro, footer, .head, .tools { justify-content: space-between }
+  .intro p { color: var(--dim); margin-top: 8px; max-width: 700px }
+  .legend, footer, .head span, #count { font-size: 14px; color: var(--dim) }
+  .legend span { display: inline-flex; gap: 7px; align-items: center }
+  .legend i { width: 13px; height: 13px; background: var(--mint); border: 2px solid var(--run); border-radius: 50% }
+  .legend .pending { background: var(--sand); border-color: var(--wait); border-radius: 3px }
+  nav { margin: 12px 0 10px; gap: 6px }
+  button { font: inherit; font-size: 15px; font-weight: 550; color: var(--ink); border: 1px solid var(--rule);
+    border-radius: 10px; padding: 9px 14px; min-height: 44px; background: var(--panel); cursor: pointer }
+  button:hover:enabled { border-color: var(--accent) }
+  button:disabled { opacity: .46; cursor: default }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+  nav button { background: transparent; border-color: transparent; color: var(--dim) }
+  nav button[aria-pressed=true], #next { background: var(--ink); color: var(--panel) }
+  .controls, article { background: var(--panel); border: 1px solid var(--rule); border-radius: 18px; padding: 15px 18px }
+  .controls { display: grid; gap: 10px; padding: 11px 14px }
+  .event { flex: 1 1 470px; column-gap: 12px; row-gap: 6px }
+  .event code { color: var(--accent); font-weight: 600; background: var(--focus); padding: 6px 10px; border-radius: 7px }
+  .event p { flex: 1 1 280px; font-size: 16px; font-weight: 500 }
+  #timeline { display: flex; flex-wrap: wrap; gap: 6px }
+  #timeline button { flex: 1 1 auto; display: flex; align-items: center;
+    gap: 9px; padding: 6px 9px; background: var(--paper); border: 1px solid transparent }
+  #timeline small { color: var(--dim); font-size: 12px }
+  #timeline code { font-size: 14px }
+  #timeline button[aria-current=step] { background: var(--focus); border-color: var(--accent); color: var(--accent) }
+  #timeline button:hover { border-color: var(--accent) }
+  .tools { gap: 8px }
+  .buttons { display: flex; gap: 6px; flex-wrap: wrap }
+  .buttons button { min-width: 52px }
+  #count { font-variant-numeric: tabular-nums }
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0 }
+  article { min-width: 0; display: flex; flex-direction: column }
+  .head { gap: 3px 12px }
+  .view { margin: 4px 0; color: var(--ink) }
+  .view svg { width: 100%; display: block }
+  .explain { padding: 10px 0; flex: 1; line-height: 1.55 }
+  article a { font: 14px var(--mono); align-self: flex-start }
+  footer { margin-top: 18px; gap: 8px }
+  @media (prefers-reduced-motion: no-preference) {
+    .view g.fresh { animation: enter .28s ease-out }
+    @keyframes enter { from { opacity: .2; transform: translateY(-5px) } }
+    .view .edge { animation: trace .4s ease-out }
+    @keyframes trace { from { opacity: .2 } }
+  }
+  .checks { display:flex; flex-wrap:wrap; align-items:center; gap:5px; font-size:14px; margin:9px 0 2px }
+  .checks span { color:var(--dim); margin-right:4px }
+  .checks code { font-size:13px; padding:3px 6px; border-radius:5px; background:var(--paper) }
+  .checks .conflict { color:var(--wait); background:var(--sand) }
+  .change { border-left:3px solid var(--accent); background:var(--focus); color:var(--accent); padding:8px 10px;
+    font:600 14px/1.5 var(--mono); overflow-wrap:anywhere; white-space:pre-line; border-radius:0 6px 6px 0 }
+  .guide { margin:18px 0 }
+  .guide div { display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap:14px 24px; margin-top:10px; color:var(--dim); font-size:15px }
+  .guide b { color:var(--ink) }
+  .view [data-edge] { cursor:pointer }
+  .view .muted-edge { opacity:.28 }
+  .view .selected-edge .badge { stroke:var(--ink); stroke-width:2 }
+  .view .selected-edge path { stroke-width:3 }
+  .view [role=button]:focus-visible { outline:2px solid var(--accent) }
+  @media (max-width: 900px) {
+    main { margin: 18px auto }
+    .pair, .guide div { grid-template-columns: minmax(0, 1fr) }
+    nav { display: grid; grid-template-columns: 1fr 1fr; margin-top: 12px }
+    nav button { padding: 6px; font-size: 14px; border-color: var(--rule) }
+    .controls, article { padding: 14px }
+    .event p { font-size: 16px }
+  }
+  @media (max-width: 760px) {
+    #timeline button { min-width: 0; flex: 1 1 0; padding: 3px; align-items: center; justify-content: center }
+    #timeline small { font-size: 14px; color: inherit }
+    #timeline code, .key-hint { display: none }
+    .buttons { width: 100% }
+    #back { max-width: 52px }
+    #next { flex: 2 }
+    .buttons button { flex: 1; min-width: 0; padding: 6px 3px; font-size: 14px }
+    .tools, .controls { gap: 10px }
+    .pair { gap: 10px; margin: 10px 0 }
+    #count { font-size: 13px }
+  }
+  @media (max-width: 820px) and (min-height: 650px) {
+    .controls { position: sticky; top: 0; z-index: 1 }
+  }
+</style>
+<main>
+  <header class="intro">
+    <div>
+      <h1>Как хранится ожидание?</h1>
+      <p>У <b>MyMutex</b> ожидающий привязан к одному запросу. У <b>GraphMutex</b> единица в <code>blockers</code> означает «жду этот слот». При его освобождении достаточно очистить бит в каждой сохранённой строке.</p>
+    </div>
+    <div class="legend"><span><i></i>Владеет</span><span><i class="pending"></i>Ждёт</span></div>
+  </header>
+  <nav aria-label="Сценарии" id="stories"></nav>
+  <section class="controls" aria-label="Операции">
+    <div id="timeline" role="group" aria-label="Перейти к шагу"></div>
+    <div class="tools">
+      <div class="event" aria-live="polite" aria-atomic="true"><code id="call"></code><p id="result"></p></div>
+      <div class="buttons">
+        <button id="back" aria-label="Предыдущий шаг">←</button>
+        <button id="play">Пуск</button>
+        <button id="next">Далее →</button>
+      </div>
+    </div>
+  </section>
+  <div class="pair">
+    <article>
+      <div class="head"><h2>MyMutex</h2><span>Атомарные ссылки</span></div>
+      <div id="my-checks" class="checks"></div>
+      <div class="view" id="list"></div>
+      <div id="my-change" class="change"></div>
+      <p class="explain" id="my-note"></p>
+      <a id="my-link"></a>
+    </article>
+    <article>
+      <div class="head"><h2>GraphMutex</h2><span>Граф и его представление в памяти</span></div>
+      <div id="graph-checks" class="checks"></div>
+      <div class="view" id="graph"></div>
+      <div id="graph-change" class="change" aria-live="polite"></div>
+      <p class="explain" id="graph-note"></p>
+      <a id="graph-link"></a>
+    </article>
+  </div>
+  <section class="guide">
+    <h2>Как читать схемы</h2>
+    <div>
+      <p><b>Запрос и ресурс.</b> В записи D(3) буква — имя запроса, 3 — маска. Она объединяет ресурсы 1 и 2.
+        Конфликт есть, если <code>(a and b) != 0</code>. Сверху каждой схемы видны вызовы предиката за один шаг.</p>
+      <p><b>Ссылки.</b> В списке <code>head</code> указывает на самый новый запрос. Запись L1 — объект <code>DependenceNode</code>.
+        Ожидающий хранит ссылку на него в <code>dependency</code>. У того, кого он ждёт, запись входит в список <code>dependentHead</code>.</p>
+      <p><b>Слоты.</b> Каждый запрос получает свободный номер. На схеме всегда видны первые пять слотов, дальше таблица растёт.
+        Бит <code>occupied[i]</code> показывает, занят ли слот i, даже если его запрос ещё ждёт.</p>
+      <p><b>Рёбра.</b> Строка <code>D.blockers</code> содержит единицы в столбцах тех, кого ждёт D. При уходе B очищается его столбец во всех строках.
+        Пустая строка удаляется, D может войти. Пунктир — отдельный случай <code>deferred</code>. Пока мешает ближайший сосед, строка не создаётся.</p>
+    </div>
+  </section>
+  <footer>
+    <a href="https://github.com/IRus/currently-secret-bug/tree/graph-mutex#readme">Код, тесты и замеры на GitHub ↗</a>
+    <span><a href="https://github.com/IRus/currently-secret-bug/blob/graph-mutex/src/test/kotlin/DiagramTraceTest.kt">Снимки JVM после каждой операции ↗</a></span>
+    <span class="key-hint">← → шаги · пробел для пуска и паузы</span>
+  </footer>
+  <noscript>
+    <style>nav, .pair, .controls, .key-hint { display: none }</style>
+    <p>Для просмотра пошаговых схем включите JavaScript.</p>
+  </noscript>
+</main>
+<script type="application/json" id="frames">
+[
+[
+{"op":["try","A",1],"slots":{"A":0},"links":[],"occupied":[0],"rows":{},"deferred":"","myChecks":[],"graphChecks":[]},
+{"op":["try","B",2],"slots":{"B":1,"A":0},"links":[],"occupied":[0,1],"rows":{},"deferred":"","myChecks":["BA"],"graphChecks":["BA"]},
+{"op":["try","C",4],"slots":{"C":2,"B":1,"A":0},"links":[],"occupied":[0,1,2],"rows":{},"deferred":"","myChecks":["CB","CA"],"graphChecks":["CB","CA"]},
+{"op":["await","D",3],"slots":{"D":3,"C":2,"B":1,"A":0},"links":[["B","D",1]],"occupied":[0,1,2,3],"rows":{"D":[0,1]},"deferred":"","myChecks":["DC","DB"],"graphChecks":["DC","DB","DA"]},
+{"op":["release","B",0],"slots":{"D":3,"C":2,"A":0},"links":[["A","D",2]],"occupied":[0,2,3],"rows":{"D":[0]},"deferred":"","myChecks":["DA"],"graphChecks":[]},
+{"op":["try","E",2],"slots":{"D":3,"C":2,"A":0},"links":[["A","D",2]],"occupied":[0,2,3],"rows":{"D":[0]},"deferred":"","myChecks":["ED"],"graphChecks":["ED"]},
+{"op":["release","A",0],"slots":{"D":3,"C":2},"links":[],"occupied":[2,3],"rows":{},"deferred":"","myChecks":[],"graphChecks":[]}
+],
+[
+{"op":["try","A",1],"slots":{"A":0},"links":[],"occupied":[0],"rows":{},"deferred":"","myChecks":[],"graphChecks":[]},
+{"op":["await","B",3],"slots":{"B":1,"A":0},"links":[["A","B",1]],"occupied":[0,1],"rows":{},"deferred":"B","myChecks":["BA"],"graphChecks":["BA"]},
+{"op":["try","C",2],"slots":{"B":1,"A":0},"links":[["A","B",1]],"occupied":[0,1],"rows":{},"deferred":"B","myChecks":["CB"],"graphChecks":["CB"]},
+{"op":["await","C",2],"slots":{"C":2,"B":1,"A":0},"links":[["B","C",2], ["A","B",1]],"occupied":[0,1,2],"rows":{},"deferred":"CB","myChecks":["CB"],"graphChecks":["CB"]},
+{"op":["cancel","B",0],"slots":{"C":2,"A":0},"links":[],"occupied":[0,2],"rows":{},"deferred":"","myChecks":["CA"],"graphChecks":["CA"]}
+],
+[
+{"op":["try","A",3],"slots":{"A":0},"links":[],"occupied":[0],"rows":{},"deferred":"","myChecks":[],"graphChecks":[]},
+{"op":["await","B",1],"slots":{"B":1,"A":0},"links":[["A","B",1]],"occupied":[0,1],"rows":{},"deferred":"B","myChecks":["BA"],"graphChecks":["BA"]},
+{"op":["await","C",2],"slots":{"C":2,"B":1,"A":0},"links":[["A","C",2], ["A","B",1]],"occupied":[0,1,2],"rows":{"C":[0]},"deferred":"B","myChecks":["CB","CA"],"graphChecks":["CB","CA"]},
+{"op":["release","A",0],"slots":{"C":2,"B":1},"links":[],"occupied":[1,2],"rows":{},"deferred":"","myChecks":[],"graphChecks":[]},
+{"op":["try","D",4],"slots":{"D":0,"C":2,"B":1},"links":[],"occupied":[0,1,2],"rows":{},"deferred":"","myChecks":["DC","DB"],"graphChecks":["DC","DB"]},
+{"op":["release","A",0],"slots":{"D":0,"C":2,"B":1},"links":[],"occupied":[0,1,2],"rows":{},"deferred":"","myChecks":[],"graphChecks":[]}
+],
+[
+{"op":["try","A",1],"slots":{"A":0},"links":[],"occupied":[0],"rows":{},"deferred":"","myChecks":[],"graphChecks":[]},
+{"op":["try","B",2],"slots":{"B":1,"A":0},"links":[],"occupied":[0,1],"rows":{},"deferred":"","myChecks":["BA"],"graphChecks":["BA"]},
+{"op":["await","C",3],"slots":{"C":2,"B":1,"A":0},"links":[["B","C",1]],"occupied":[0,1,2],"rows":{},"deferred":"C","myChecks":["CB"],"graphChecks":["CB"]},
+{"op":["release","B",0],"slots":{"C":2,"A":0},"links":[["A","C",2]],"occupied":[0,2],"rows":{},"deferred":"C","myChecks":["CA"],"graphChecks":["CA"]},
+{"op":["release","A",0],"slots":{"C":2},"links":[],"occupied":[2],"rows":{},"deferred":"","myChecks":[],"graphChecks":[]}
+],
+[
+{"op":["try","A",1],"slots":{"A":0},"links":[],"occupied":[0],"rows":{},"deferred":"","myChecks":[],"graphChecks":[]},
+{"op":["try","B",6],"slots":{"B":1,"A":0},"links":[],"occupied":[0,1],"rows":{},"deferred":"","myChecks":["BA"],"graphChecks":["BA"]},
+{"op":["try","C",8],"slots":{"C":2,"B":1,"A":0},"links":[],"occupied":[0,1,2],"rows":{},"deferred":"","myChecks":["CB","CA"],"graphChecks":["CB","CA"]},
+{"op":["await","D",3],"slots":{"D":3,"C":2,"B":1,"A":0},"links":[["B","D",1]],"occupied":[0,1,2,3],"rows":{"D":[0,1]},"deferred":"","myChecks":["DC","DB"],"graphChecks":["DC","DB","DA"]},
+{"op":["await","E",4],"slots":{"E":4,"D":3,"C":2,"B":1,"A":0},"links":[["B","E",2], ["B","D",1]],"occupied":[0,1,2,3,4],"rows":{"D":[0,1],"E":[1]},"deferred":"","myChecks":["ED","EC","EB"],"graphChecks":["ED","EC","EB","EA"]},
+{"op":["release","B",0],"slots":{"E":4,"D":3,"C":2,"A":0},"links":[["A","D",3]],"occupied":[0,2,3,4],"rows":{"D":[0]},"deferred":"","myChecks":["EA","DA"],"graphChecks":[]},
+{"op":["release","A",0],"slots":{"E":4,"D":3,"C":2},"links":[],"occupied":[2,3,4],"rows":{},"deferred":"","myChecks":[],"graphChecks":[]}
+]
+]
+</script>
+<script id="scenarios">
+const labels = {try:'tryLockingBy', await:'awaitLockBy', release:'release', cancel:'cancel'}
+function callName([op,id,mask], short=false) {
+  const name = short ? op : labels[op]
+  return mask ? `${id} · ${name}(${mask})` : `${id}.${name}()`
+}
+
+// Explanations for the recorded operations, in the same order as the fixture.
+const startA = ['A занимает ресурс 1.',
+  'Список пуст. A становится первым узлом после успешного CAS головы.',
+  'Свободен слот 0. У A нет более ранних конфликтов, поэтому он сразу получает блокировку.']
+const startB = ['B занимает ресурс 2. A и B могут работать одновременно.',
+  'B проверяет A перед вставкой. Маски не пересекаются. Новая голова списка — B.',
+  'Проверка A проходит. B занимает слот 1, оба запроса владеют своими ресурсами.']
+const notes = [
+  {name:'Два владельца', steps:[
+    startA, startB,
+    ['C занимает независимый ресурс 4.',
+      'C проходит по B и A. Конфликтов нет, поэтому C публикуется в голове списка.',
+      'C занимает слот 2. Для владельцев достаточно отметить занятые слоты в occupied.'],
+    ['D нужны ресурсы 1 и 2. Он ждёт, пока оба освободятся.',
+      'D пропускает совместимый C и останавливается на B. В списке зависимых у B появляется D. До A обход пока не дошёл.',
+      'Ближайший C совместим. D проверяет весь список и записывает в blockers слоты 0 и 1. Единица отмечает каждый конфликт.'],
+    ['Ресурс 2 освободился, но D всё ещё нужен ресурс 1.',
+      'B снимает связь с D. Поиск продолжается за B, находит A и прикрепляет D к списку зависимых A.',
+      'У всех ожидающих со строкой BitSet очищается бит 1. В строке D остался бит 0. Проверять предикат заново не нужно.'],
+    ['Отказ. E не может обойти D, хотя ресурс 2 уже свободен.',
+      'E видит ожидающий D в голове списка. Метод возвращает null до создания узла E.',
+      'Проверка начинается с D. Его маска 3 пересекается с 2, поэтому E не получает слот.'],
+    ['D получает оба ресурса. C по-прежнему владеет ресурсом 4.',
+      'За A больше нет узлов. D завершает поиск и возобновляет свою корутину.',
+      'Последний бит D очищен. Строка D удаляется, сам D сохраняет слот 3. Корутина возобновляется после выхода из монитора.']
+  ]},
+  {name:'Отмена в очереди', steps:[
+    startA,
+    ['B запрашивает 1 и 2. Ресурс 1 у A.',
+      'B встаёт в голову списка и регистрируется у A. Сам ожидающий B уже виден новым запросам.',
+      'Конфликт с ближайшим соседом A позволяет отложить остальной обход. Пунктир показывает зависимость deferred.'],
+    ['C получает null. Ожидающий B имеет приоритет на ресурс 2.',
+      'C замечает конфликт с B до вставки. Список остаётся прежним.',
+      'B — самый новый живой запрос. Его маска пересекается с 2. Таблица не меняется.'],
+    ['Теперь C выбирает ожидание. Образуется цепочка C → B → A.',
+      'C попадает в список зависимых B. Прямого конфликта между C и A нет.',
+      'У C и B по одному ближайшему конфликтующему соседу. Оба обхода отложены, строк BitSet пока нет.'],
+    ['Отмена B разрешает вход C. A продолжает работу.',
+      'Обработчик отмены вызывает release у B. Связь с A удаляется, C проверяет A и получает блокировку.',
+      'Слот 1 освобождён. Сосед C теперь проверяет A. Их маски совместимы, поэтому C можно возобновить.']
+  ]},
+  {name:'Два пробуждения', steps:[
+    ['A занимает оба ресурса.',
+      'В списке один владелец A с маской 3. Список его зависимых пуст.',
+      'Слот 0 занят одним запросом A. Номер слота и маска ресурсов — разные величины.'],
+    ['B ждёт ресурс 1 у A.',
+      'B вставляется в голову списка. У A появляется первый зависимый запрос B.',
+      'Ближайший сосед A конфликтует. B ждёт его ухода с меткой deferred.'],
+    ['C ждёт ресурс 2 у A. Запросы B и C совместимы.',
+      'C пропускает B и регистрируется у A. В списке зависимых у A теперь два запроса.',
+      'Для C сосед B совместим, поэтому C записывает бит слота A. У B по-прежнему отложенный обход.'],
+    ['Одно освобождение разрешает вход сразу B и C.',
+      'A передаёт обоим зависимым продолжение обхода. Более ранних конфликтов нет, обе корутины могут продолжить работу.',
+      'У C очищен бит 0. У B после удаления соседа нет более ранних узлов. Оба готовы до выхода из монитора.'],
+    ['D занимает ресурс 4. Все три запроса совместимы.',
+      'D проверяет C и B, затем становится головой списка.',
+      'Свободный слот 0 снова используется, теперь для D. Номер слота не определяет порядок регистрации.'],
+    ['Повторный release старого A ничего не меняет.',
+      'Флаг finished уже установлен. Операция завершается до удаления каких-либо узлов.',
+      'У старого объекта A номер слота уже равен −1. Повторный вызов не затрагивает D, которому достался слот 0.']
+  ]},
+  {name:'Отложенный обход', steps:[
+    startA, startB,
+    ['C нужны оба ресурса. Ближайший сосед B уже мешает входу.',
+      'C останавливается на первом конфликте и регистрируется в списке зависимых B.',
+      'C запоминает сам факт конфликта с соседом. Пунктир означает deferred. Сравнение с A откладывается до ухода B.'],
+    ['Теперь ближайший сосед C — владелец A.',
+      'Обход для C продолжается за B. C обнаруживает конфликт с A и переходит к нему.',
+      'Удаление B запускает отложенную проверку для C. Новый сосед A тоже конфликтует. Метка deferred остаётся.'],
+    ['C получает оба ресурса.',
+      'Последний блокирующий узел удалён. C больше не к кому прикрепляться, и его корутина возобновляется.',
+      'У C больше нет предшественников. В этом сценарии для C так и не понадобилась отдельная строка BitSet.']
+  ]},
+  {name:'Две строки', steps:[
+    startA,
+    ['У B ресурсы 2 и 4. A владеет ресурсом 1.',
+      'A и B совместимы. Нужные B ресурсы заданы маской 6 = 2 + 4.',
+      'Слот 1 принадлежит B с маской 6. Один запрос занимает ровно один слот.'],
+    ['C независимо занимает ресурс 8.',
+      'C становится головой. За ним идут B и A.',
+      'C занимает слот 2. Он совместим с обоими будущими запросами.'],
+    ['D нужны 1 и 2. Мешают A и B.',
+      'D находит B после C. Новая запись L1 связывает ожидающего D со списком B.',
+      'D проверяет всех. Биты 0 и 1 представляют зависимости D → A и D → B.'],
+    ['Ресурс 4 у B. Теперь выхода B ждут сразу D и E.',
+      'Новая запись L2 для E становится головой списка B. L2.next указывает на L1 для D. Обе связи предстоит обработать.',
+      'Бит 1 установлен в двух строках. Он означает «жду B» и для D, и для E, хотя им нужны разные ресурсы.'],
+    ['E получает ресурс 4, D продолжает ждать ресурс 1 у A.',
+      'B снимает L2 и L1. Оба запроса проверяют A. Для E конфликтов больше нет, а для D создаётся L3 у A.',
+      'Один проход по rows очищает столбец 1. Строка E пуста — можно возобновить E. В строке D остаётся бит 0.'],
+    ['Теперь D получает оба ресурса.',
+      'D отсоединяется от A. Дальше проверять некого.',
+      'Бит 0 очищен. Строка D удалена, D сохраняет слот 3 и получает доступ.']
+  ]}
+]
+</script>
+<script id="diagrams">
+// The JVM fixture stores newest-first keys and the identity of each DependenceNode.
+function unpack(snapshots) {
+  return snapshots.map(events => {
+    const masks = {}
+    return events.map((s, i) => {
+      const [,id,mask] = s.op
+      if (mask) masks[id] = mask
+      const ids = Object.keys(s.slots)
+      const bySlot = slot => ids.find(key => s.slots[key] === slot)
+      const edges = []
+      for (const [from, bits] of Object.entries(s.rows)) {
+        for (const bit of bits) edges.push({from,to:bySlot(bit),bit})
+      }
+      for (const from of s.deferred) edges.push({from,to:ids[ids.indexOf(from)+1]})
+      return {...s, ids, masks:{...masks}, edges, bySlot, previous:events[i-1]}
+    })
+  })
+}
+const viewHeight = 398
+function drawing(frame, graph, width) {
+  const {ids, masks, slots, links, edges, rows, deferred, occupied, bySlot, previous, op} = frame
+  const w = Math.floor(width), mid = w/2, small = w < 370
+  const waiting = id => edges.some(e => e.from === id)
+  const ink = id => waiting(id) ? 'wait' : 'run'
+  const fill = id => waiting(id) ? 'sand' : 'mint'
+  const value = (x,y,t,size=13,c='ink',weight=500,anchor='middle') =>
+    `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="var(--${c})" font-size="${size}" font-weight="${weight}">${t}</text>`
+  const rect = (x,y,width,height,r,bg,stroke=bg) =>
+    `<rect class="badge" x="${x}" y="${y}" width="${width}" height="${height}" rx="${r}" fill="var(--${bg})" stroke="var(--${stroke})"/>`
+  const path = (d,c='line',dash=false) =>
+    `<path d="${d}" fill="none" stroke="var(--${c})" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"${dash ? ' stroke-dasharray="4 5"' : ''}/>`
+  const tip = (x,y,direction,c='line') => path(`M${x-direction*5} ${y-4}L${x} ${y}l${-direction*5} 4`,c)
+  const rule = y => path(`M1 ${y}H${w-1}`, 'rule')
+  const title = (y,t) => value(2,y,t,small ? 12:13,'dim',600,'start')
+  let out = title(16,graph ? 'newest → '+ids[0]+'    ·    older →    ← newer' : 'head → '+ids[0]+'    ·    next →    ← prev')
+  const pitch = Math.min(115, (w+8)/ids.length)
+  const span = Math.min(82,pitch-17)
+  const pos = i => mid+pitch*(i-(ids.length-1)/2)
+  ids.forEach((id,i) => {
+    const x = pos(i)
+    out += rect(x-span/2,25,span,29,6,fill(id),ink(id))
+    out += value(x,44,id+'('+masks[id]+')',span<42 ? 12:14,ink(id),650)
+    if (i) {
+      const start = pos(i-1)+span/2+3, end = x-span/2-3
+      out += path(`M${start} 36H${end} M${end} 44H${start}`)+tip(end,36,1)+tip(start,44,-1)
+    }
+  })
+  out += rule(65)
+  const linkId = n => 'L'+n
+  if (!graph) {
+    out += title(84,'Объекты DependenceNode')
+    if (!links.length) {
+      out += value(mid,147,'Нет связей ожидания',16,'dim')
+      out += value(mid,173,'Все поля dependency равны null',13,'dim')
+    }
+    links.forEach(([owner, waiter, number],i) => {
+      const y = links.length === 1 ? 151 : 117+i*79
+      const gap = Math.min(202,mid-23)
+      const left = mid-gap, right = mid+gap
+      const first = links.findIndex(e => e[0] === owner) === i
+      const item = (id,x) => rect(x-18,y-16,36,32,8,fill(id),ink(id))+value(x,y+5,id,16,ink(id),700)
+      out += item(waiter,left)
+      out += rect(mid-23,y-16,46,32,8,'focus','accent')+value(mid,y+5,linkId(number),16,'accent',700)
+      out += path(`M${left+21} ${y}H${mid-27}`,'accent')+tip(mid-27,y,1,'accent')
+      out += value(mid-gap/2-3,y-(small?18:9),'dependency',small ? 11:13,'accent',600)
+      out += path(`M${mid-11} ${y+19}v9H${left}v-9m-4 5l4 -5 4 5`,'line')
+      out += value(mid-gap/2,y+22,'actualDependent',small ? 11:12,'dim')
+      if (first) {
+        out += item(owner,right)
+        out += path(`M${right-21} ${y}H${mid+27}`,'accent')+tip(mid+27,y,-1,'accent')
+        out += value(mid+gap/2+5,y-(small?18:9),'dependentHead',small ? 11:13,'accent',600)
+      } else {
+        out += path(`M${mid+11} ${y-60}V${y-20}m-4 -5l4 5 4 -5`,'accent')
+        out += value(mid+20,y-36,'next',12,'accent',600,'start')
+      }
+    })
+    out += rule(233)
+    out += title(252,'Поля живых узлов Node')
+    const xs = [w*.10,w*.41,w*.79]
+    const columns = ['Узел','dependency','dependentHead']
+    columns.forEach((t,i) => out += value(xs[i],273,t,small ? 11:13,'dim',550))
+    ids.forEach((id,i) => {
+      const y = 280+i*23
+      out += rect(1,y,w-2,21,4,i%2 ? 'panel':'paper')
+      out += value(xs[0],y+15,id,14,ink(id),700)
+      const dependency = links.find(link => link[1] === id)
+      const head = links.find(link => link[0] === id)
+      out += value(xs[1],y+15,dependency ? linkId(dependency[2]) : 'null',13,dependency?'accent':'dim',dependency ? 700:400)
+      out += value(xs[2],y+15,head ? linkId(head[2]) : '∅',14,head?'accent':'dim',head ? 700:400)
+    })
+    return out
+  }
+
+  // Draw only stored edges. A dashed edge represents a deferred scan via older.
+  out += title(84, 'Граф ожидания    ·    стрелка к блокирующему')
+  function depth(id) {
+    return Math.max(0,...edges.filter(e => e.from === id).map(e => 1+depth(e.to)))
+  }
+  const maxDepth = Math.max(...ids.map(depth))
+  const centers = {}
+  for (let d=0; d<=maxDepth; d++) {
+    const band = ids.filter(k => depth(k) === d).reverse()
+    const dx = Math.min(162,mid-35)
+    band.forEach((key,i) => {
+      const x = maxDepth ? mid+dx*(1-2*d/maxDepth) : pos(band.length-1-i)
+      const y = 157 + (i-(band.length-1)/2)*Math.min(76,98/Math.max(1,band.length-1))
+      centers[key] = {x,y}
+    })
+  }
+  const edgeColor = bit => bit===undefined ? 'wait' : bit===0 ? 'blue' : 'accent'
+  for (const {from,to,bit} of edges) {
+    const a=centers[from], b=centers[to], deferredEdge=bit===undefined
+    const c=edgeColor(bit), dx=b.x-a.x,dy=b.y-a.y
+    const angle=Math.atan2(dy,dx)*180/Math.PI
+    const end=Math.hypot(dx,dy)-22
+    const key=from+to
+    const caption = deferredEdge ? 'deferred' : 'бит '+bit
+    const tag = deferredEdge ? 65 : 48
+    const x=(a.x+b.x)/2, y=(a.y+b.y)/2 + (small && maxDepth>1 ? 24:0)
+    out += `<g data-edge="${key}"><g transform="translate(${a.x} ${a.y}) rotate(${angle})">`
+    out += path(`M22 0H${end}`,c,deferredEdge)+tip(end,0,1,c)+'</g>'
+    out += rect(x-tag/2,y-10,tag,20,7,deferredEdge?'sand':c)
+    out += value(x,y+4,caption,12,deferredEdge?'wait':'panel',650)+'</g>'
+  }
+  for (const id of ids) {
+    const {x,y}=centers[id]
+    out += `<circle cx="${x}" cy="${y}" r="18" stroke="var(--${ink(id)})" fill="var(--${fill(id)})" stroke-width="1.5"/>`
+    out += value(x,y+6,id,17,ink(id),700)
+  }
+  if (!edges.length) out += value(mid,213,'Нет рёбер ожидания',13,'dim')
+  out += rule(233)
+  out += title(252, 'rows = ['+Object.keys(rows).join(', ')+']    ·    номер слота → запрос')
+  const offset = small ? 87 : 120
+  const cw = (w-offset-15)/5
+  const cell = i => offset+cw*(i+.5)
+  const removed = previous?.slots[op[1]]
+  const columns = [['occupied',occupied],...Object.entries(rows)]
+  for (let i=0;i<5;i++) {
+    out += value(cell(i),275,i+'·'+(bySlot(i) || '–'),small?11:13,'dim',600)
+  }
+  out += value(w-7,275,'…')
+  columns.forEach(([key,bits],j) => {
+    const y=281+j*28
+    out += value(2,y+17,j ? key+'.blockers':key,small ? 12:14,'ink',550,'start')
+    for (let i=0;i<5;i++) {
+      const on = bits.includes(i)
+      const cleared = i===removed && slots[op[1]]===undefined && (!j || previous?.rows[key]?.includes(i))
+      const bg=on ? (j ? edgeColor(i) : 'line') : (cleared ? 'sand':'paper')
+      if (on && j) out += `<g data-edge="${key+bySlot(i)}" role="button" aria-label="${key} ждёт ${bySlot(i)}, бит ${i}" tabindex="0">`
+      out += rect(cell(i)-cw/2+2,y,cw-4,24,5,bg)
+      out += value(cell(i),y+17,cleared ? '1→0' : +on,cleared&&small ? 11:14,on ? 'panel' : cleared ? 'wait':'dim',600)
+      if (on && j) out += '</g>'
+    }
+  })
+  for (const [i,id] of [...deferred].entries()) {
+    const neighbor=edges.find(e => e.from===id).to
+    out += value(2,298+28*(columns.length+i),id+'.blockers = deferred   ·   '+id+'.older → '+neighbor,small?12:14,'wait',600,'start')
+  }
+  if (Object.keys(rows).length) {
+    out += value(mid,387,'Нажмите на 1 в blockers, чтобы выделить ребро',small?11:13,'dim')
+  }
+  return out
+}
+</script>
+<script>
+const $ = id => document.getElementById(id)
+const frames = unpack(JSON.parse($('frames').textContent))
+const stories = notes.map((story,i) => ({
+  name:story.name, steps:story.steps.map((text,k) => [...frames[i][k].op,...text])
+}))
+const slugs = ['transfer','cancel','fan-out','deferred','columns']
+const highlights = [3,3,2,2,4]
+let index, step, timer
+const source = {
+  try: ['tryLockingBy','204-L217','tryLockingBy','38-L45'],
+  await: ['attachOrResume','274-L298','dependencies','59-L71'],
+  release: ['release','300-L314','detach','107-L155'],
+  cancel: ['invokeOnCancellation','198-L201','invokeOnCancellation','47-L57']
+}
+
+function changes(s,graph) {
+  const [op,id] = s.op
+  const p = s.previous
+  if (op === 'try' && !(id in s.slots)) return 'return null  ·  структура не изменилась'
+  if (op === 'release' && !(id in p.slots)) return graph ? 'slot = −1  →  return' : 'finished = true  →  return'
+  const lines = []
+  if (graph) {
+    if (op === 'try' || op === 'await') {
+      if (s.rows[id]) return id+'.blockers = {'+s.rows[id].join(', ')+'}  ·  '+s.edges.filter(e=>e.from===id).map(e=>id+' → '+e.to).join(', ')
+      if (s.deferred.includes(id)) return id+'.blockers = deferred  ·  ждём '+s.ids[1]
+      return 'occupied.set('+s.slots[id]+')  ·  '+id+'.blockers = null'
+    }
+    const slot = p.slots[id]
+    for (const [req,bits] of Object.entries(p.rows)) {
+      if (req===id) lines.push('rows.remove('+id+')')
+      else lines.push(req+'.blockers.clear('+slot+')  →  '+(s.rows[req] ? '{'+s.rows[req].join(', ')+'}' : '∅  →  resume('+req+')'))
+    }
+    for (const req of p.deferred) {
+      if (req===id || Object.keys(p.slots)[Object.keys(p.slots).indexOf(req)+1]!==id) continue
+      const next = s.edges.find(e=>e.from===req)
+      lines.push(next ? req+'.older → '+next.to+'  ·  повторная проверка' : 'resume('+req+')')
+    }
+    if (!lines.length) lines.push('occupied.clear('+slot+')')
+  } else {
+    for (const [owner,waiter,num] of p?.links || []) {
+      if (s.links.some(l=>l[2]===num)) continue
+      const next = s.links.find(l=>l[1]===waiter)
+      lines.push(waiter+'.dependency  ·  L'+num+' → '+(next ? 'L'+next[2]+' у '+next[0] : 'null  ·  '+(id===waiter?'отмена':'resume('+waiter+')')))
+    }
+    if (!lines.length) {
+      const l = s.links.find(link=>link[1]===id)
+      lines.push(l ? id+'.dependency = L'+l[2]+'  ·  '+id+' ждёт '+l[0] : 'head → '+s.ids[0])
+    }
+  }
+  return lines.join('\n')
+}
+
+function draw() {
+  const s = frames[index][step]
+  for (const graph of [false,true]) {
+    const el = $(graph ? 'graph' : 'list')
+    const width = el.clientWidth
+    if (!width) continue
+    const description = s.ids.map(id => {
+      const ids = graph ? s.edges.filter(e=>e.from===id).map(e=>e.to) : s.links.filter(l=>l[1]===id).map(l=>l[0])
+      return id+' ('+s.masks[id]+') '+(ids.length ? 'ждёт '+ids.join(' и ') : 'владеет')
+    }).join('. ')
+    el.innerHTML = `<svg role="${graph?'group':'img'}" aria-label="${description}" viewBox="0 0 ${width} ${viewHeight}">${drawing(s,graph,width)}</svg>`
+  }
+}
+function selectEdge(key) {
+  const s=frames[index][step]
+  const e=s.edges.find(e=>e.from+e.to===key)
+  $('graph').querySelectorAll('[data-edge]').forEach(g=>{
+    g.classList.toggle('muted-edge',!!e && g.dataset.edge!==key)
+    g.classList.toggle('selected-edge',g.dataset.edge===key)
+  })
+  $('graph-change').textContent = !e ? changes(s,true) : e.bit===undefined
+    ? e.from+'.older → '+e.to+'  ·  deferred, без строки битов'
+    : e.from+'.blockers['+e.bit+'] = 1  ⇔  '+e.from+' ждёт '+e.to+' (слот '+e.bit+')'
+}
+for (const name of ['pointerover','focusin','click','keydown']) {
+  $('graph').addEventListener(name, e=>{
+    if (name==='keydown' && ![' ','Enter','Escape'].includes(e.key)) return
+    const item=e.target.closest('[data-edge]')
+    if (!item) return
+    if (name==='keydown') e.preventDefault()
+    selectEdge(e.key==='Escape'?null:item.dataset.edge)
+  })
+}
+$('graph').addEventListener('pointerleave',()=>selectEdge(null))
+$('graph').addEventListener('focusout',()=>selectEdge(null))
+
+function render() {
+  const steps = stories[index].steps
+  const current = steps[step]
+  const [op,,,result,list,graph] = current
+  const s = frames[index][step]
+  $('result').textContent = result
+  $('call').textContent = callName(current)
+  $('my-note').textContent = list
+  $('graph-note').textContent = graph
+  for (const [prefix, file, offset] of [['my','main',0],['graph','GraphMutex',2]]) {
+    const pairs = s[prefix+'Checks']
+    const tests = pairs.map(([a,b])=>{
+      const conflict = s.masks[a] & s.masks[b]
+      return `<code class="${conflict?'conflict':''}">${a}·${b} ${conflict?'да':'нет'}</code>`
+    })
+    $(prefix+'-checks').innerHTML = '<span>Проверок конфликта · <b>'+pairs.length+'</b></span>'+tests.join('')
+    $(prefix+'-change').textContent = changes(s,!!offset)
+    const link = $(prefix+'-link')
+    link.textContent = source[op][offset]+' ↗'
+    link.href = 'https://github.com/IRus/currently-secret-bug/blob/graph-mutex/src/main/kotlin/'+file+'.kt#L'+source[op][offset+1]
+    link.target = '_blank'
+    link.rel = 'noopener'
+  }
+  Array.from($('timeline').children).forEach((el,i) => el.setAttribute('aria-current', i===step ? 'step' : 'false'))
+  $('back').disabled = step === 0
+  $('next').disabled = step === steps.length-1
+  const upcoming = steps[step+1]
+  $('next').textContent = !upcoming ? 'Конец' : upcoming[0]==='release' ? 'Освободить '+upcoming[1]+' →'
+    : upcoming[0]==='cancel' ? 'Отменить '+upcoming[1]+' →' : 'Далее →'
+  if ($('next').disabled) pause()
+  history.replaceState(null,'','#'+slugs[index]+'-'+(step+1))
+  draw()
+}
+function pause() {
+  clearInterval(timer)
+  timer = null
+  $('play').textContent = step === stories[index].steps.length-1 ? 'Заново' : 'Пуск'
+}
+function go(i) {
+  step = Math.max(0, Math.min(i, stories[index].steps.length-1))
+  pause()
+  render()
+}
+function choose(i, initial=0) {
+  index = i
+  Array.from($('stories').children).forEach(el => el.setAttribute('aria-pressed', el.dataset.story===String(i)))
+  $('timeline').replaceChildren(...stories[i].steps.map((event,k) => {
+    const b = document.createElement('button')
+    b.innerHTML = `<small>${String(k+1).padStart(2,'0')}</small><code>${callName(event,true)}</code>`
+    b.setAttribute('aria-label', 'Шаг '+(k+1)+'. '+callName(event))
+    b.onclick = () => go(k)
+    return b
+  }))
+  go(initial)
+}
+stories.forEach((s,i) => {
+  const button = document.createElement('button')
+  button.textContent = s.name
+  button.dataset.story = i
+  button.onclick = () => choose(i, highlights[i])
+  $('stories').append(button)
+})
+$('back').onclick = () => go(step-1)
+$('next').onclick = () => go(step+1)
+$('play').onclick = () => {
+  if (timer) return pause()
+  if ($('next').disabled) go(0)
+  $('play').textContent = 'Пауза'
+  timer = setInterval(() => { step++; render() }, 5000)
+}
+document.addEventListener('keydown', e => {
+  if (e.altKey || e.ctrlKey || e.metaKey) return
+  if (e.key === 'ArrowLeft') go(step-1)
+  else if (e.key === 'ArrowRight') go(step+1)
+  else if (e.key === ' ' && e.target === document.body) $('play').click()
+  else return
+  e.preventDefault()
+})
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause() })
+$('stories').insertBefore($('stories').lastElementChild,$('stories').children[1])
+function readLocation() {
+  const [,slug,number] = location.hash.match(/^#([a-z-]+?)(?:-(\d+))?$/) || []
+  const i = Math.max(0, slugs.indexOf(slug))
+  choose(i, number ? Number(number)-1 : highlights[i])
+}
+readLocation()
+window.addEventListener('hashchange',readLocation)
+new ResizeObserver(draw).observe($('list'))
+</script>
+</html>

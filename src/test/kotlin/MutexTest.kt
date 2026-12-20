@@ -214,4 +214,22 @@ abstract class MutexContractTest(private val create: ((Int, Int) -> Boolean) -> 
             }
         }
     }
+
+    @Test
+    fun waitingForTwoResourcesAcrossACompatibleNeighbour() = runBlocking {
+        val a = assertNotNull(mutex.tryLockingBy(1))
+        val b = assertNotNull(mutex.tryLockingBy(2))
+        val c = assertNotNull(mutex.tryLockingBy(4))
+        val d = async(Dispatchers.Unconfined, start = UNDISPATCHED) { mutex.awaitLockBy(3) }
+        assertFalse(d.isCompleted)
+        b.release()
+        assertFalse(d.isCompleted)
+        assertNull(mutex.tryLockingBy(2))
+        a.release()
+        val both = withTimeout(1_000) { d.await() }
+        assertNull(mutex.tryLockingBy(4))
+        both.release()
+        c.release()
+        assertNotNull(mutex.tryLockingBy(7)).release()
+    }
 }
