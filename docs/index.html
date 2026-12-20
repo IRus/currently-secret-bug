@@ -7,7 +7,7 @@
   <title>Какой мьютекс быстрее? · Mutex Lab</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23152031'/%3E%3Cpath d='M6 22V10l10 12 10-12v12' stroke='%237ff6bd' fill='none' stroke-width='3'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="lab.css?v=3">
-  <script defer src="lab.js?v=3"></script>
+  <script defer src="lab.js?v=4"></script>
   <script defer src="structures.js?v=3"></script>
 </head>
 <body>
@@ -33,7 +33,6 @@
         <div class="kicker"><i></i> Kotlin / JVM <span>·</span> Apple M4 Max</div>
         <h1>Какой мьютекс быстрее?</h1>
         <p>Шесть реализаций одного API. Запрос ждёт конфликтующих предшественников, даже если они сами в очереди.</p>
-        <p>Очередь и карта — <a href="https://github.com/IRus/currently-secret-bug/tree/7cffd7f9abb980fec8c4c17e35d82b7a4b667ebc">до оптимизации Striped</a>. <a href="#rejection">Сравнение версий в JMH ↓</a></p>
       </div>
       <button id="share" type="button" class="outline" aria-label="Скопировать ссылку с выбором нагрузки">
         <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 6.5l2-2a4 4 0 0 1 5.7 5.7l-2 2M12 13.5l-2 2a4 4 0 0 1-5.7-5.7l2-2M7 13l6-6"/></svg>

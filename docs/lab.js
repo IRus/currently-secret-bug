@@ -519,7 +519,7 @@ $('sources').innerHTML=[
 ].map(([path,title])=>`<a href="${repo+path}">${title} ↗</a>`).join('');
 
 const ready=Promise.all([
-  load('battle.csv?v=3').then(initQueue).catch(e=>{console.error(e);fail('Не удалось прочитать замеры очереди.')}),
+  load('battle.csv?v=4').then(initQueue).catch(e=>{console.error(e);fail('Не удалось прочитать замеры очереди.')}),
   load('jmh.csv?v=3').then(initJmh).catch(e=>{console.error(e);fail('Не удалось прочитать результаты JMH.')}),
   load('rejection.csv?v=3').then(initRejections).catch(e=>{console.error(e);fail('Не удалось сравнить версии Striped.')})
 ]);
