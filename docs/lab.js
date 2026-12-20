@@ -13,9 +13,9 @@ const algorithms = {
 const ids = Object.keys(algorithms);
 const profiles = {KEYS:'8 ключей', MASKS:'Маски 1…7', HOT:'1 ресурс'};
 const descriptions = {
-  KEYS:'Восемь независимых ресурсов. Каждый запрос занимает один.',
+  KEYS:'До восьми одновременных владельцев, по одному на ключ.',
   MASKS:'Маски 1…7 запрашивают от одного до трёх общих ресурсов.',
-  HOT:'Все запросы конкурируют за один ресурс. Внутри только один владелец.'
+  HOT:'Все запросы конфликтуют. Войти может только один.'
 };
 const levels = [8,64,256,1024];
 const durations = {c100:'100 нс',c1000:'1 мкс',c10000:'10 мкс',c100000:'100 мкс',d1:'delay(1)',d10:'delay(10)',d100:'delay(100)'};
@@ -35,17 +35,17 @@ const cases = {
   'conflict-4': ['Отказ на 32-й проверке · 4 потока','Четыре потока запрашивают один занятый ключ. Он последний в порядке обхода 32 владельцев через await.'],
   'conflict-1': ['Отказ на 32-й проверке · 1 поток','Один поток запрашивает занятый ключ. Он последний в порядке обхода 32 владельцев через await.'],
   uncontended: ['Пустой мьютекс','Один поток без конкурентов вызывает tryLockingBy и сразу освобождает полученный Lock.'],
-  rejected: ['Отказ на первом владельце','Единственный владелец вошёл через try. Измеряется стоимость неудачной попытки взять тот же ключ на одном потоке.'],
-  backlog: ['Цепочка из 128 запросов','За одним владельцем выстраиваются 128 корутин на тот же ключ. Уход владельца позволяет войти только следующей корутине.'],
-  fanOut: ['128 пробуждений сразу','Владелец блокирует все ключи. За ним стоят 128 совместимых корутин, после освобождения вход разрешён всем.'],
+  rejected: ['Отказ на первом владельце','Владелец вошёл через try. Один поток повторно запрашивает занятый ключ.'],
+  backlog: ['Цепочка из 128 запросов','После освобождения одного ключа 128 корутин входят по очереди.'],
+  fanOut: ['128 пробуждений сразу','Один владелец блокирует 128 разных ключей. После освобождения могут войти все.'],
   shared: ['7 корутин · общий ключ','Семь корутин на Dispatchers.Default выполняют по 512 инкрементов под блокировкой одного ключа.'],
   distinct: ['7 корутин · разные ключи','У каждой корутины свой независимый ключ. Семь корутин выполняют по 512 инкрементов на Dispatchers.Default.'],
   masks: ['7 корутин · маски','Семь корутин используют пересекающиеся маски 1…7. У каждой по 512 инкрементов на Dispatchers.Default.']
 };
 const defaults = {profile:'MASKS',duration:'c100',n:'1024',metric:'ops_sec',focus:'STRIPED',scale:'linear',
-  map:'best',rival:'STRIPED',base:'MY',test:'compatible-8',jmetric:'score',jf:'STRIPED',story:'0',step:'3',left:'GRAPH',right:'STRIPED'};
+  map:'best',rival:'STRIPED',base:'MY',test:'compatible-8',jmetric:'score',jf:'STRIPED',jb:'MY',story:'0',step:'3',left:'GRAPH',right:'STRIPED'};
 const allowed = {profile:Object.keys(profiles),duration:Object.keys(durations),n:levels.map(String),metric:Object.keys(metrics),
-  focus:ids,scale:['linear','log'],map:['best','ratio'],rival:ids,base:ids,test:Object.keys(cases),jmetric:['score','alloc'],jf:ids,
+  focus:ids,scale:['linear','log'],map:['best','ratio'],rival:ids,base:ids,test:Object.keys(cases),jmetric:['score','alloc'],jf:ids,jb:ids,
   story:['0','1','2','3','4','5'],step:Array.from({length:9},(_,i)=>String(i)),left:ids,right:ids};
 const label=id=>algorithms[id].label;
 const names=Object.fromEntries(ids.map(id=>[id,label(id)]));
@@ -154,7 +154,7 @@ function fmt(x,metric,short=false) {
     const [factor,unit]=x>=1e9?[1e9,'с']:x>=1e6?[1e6,'мс']:x>=1e3?[1e3,'мкс']:[1,'нс'];
     return number(x/factor,short?2:3)+' '+unit;
   }
-  if(metric==='mean_waiting')return number(x,2);
+  if(metric==='mean_waiting')return number(x,x>0&&x<.1?4:2);
   if(metric==='bytes_op')return x<.01?'≈ 0':number(x,short?1:2);
   if(metric==='time')return number(x,2);
   return short?compact(x):number(x,x<1000?2:0);
@@ -222,18 +222,18 @@ function renderQ(){
   mark('profile',state.profile);mark('levels',state.n);mark('metrics',m);
   $('duration').value=state.duration;
   $('rank-title').textContent=title+(m==='bytes_op'?' · Б/оп':'');
-  $('direction').textContent=dir(higher);
+  $('direction').textContent=m==='mean_waiting'?'↓ Меньше ждут':dir(higher);
   $('q-desc').textContent=descriptions[state.profile];
   $('scale-desc').textContent=caption+' · '+durations[state.duration]+' · '+profiles[state.profile];
   rank('rank',rows,m,state.focus,id=>{state.focus=id;renderQ()});
-  const message=overlap(best,second)?'Диапазоны двух первых результатов пересекаются.':'Диапазоны двух первых результатов не пересекаются.';
+  const message=overlap(best,second)?'Диапазоны двух лидеров пересекаются.':'Диапазоны двух лидеров не пересекаются.';
   const bestText=m==='mean_waiting'?'Меньше всего одновременных ожиданий у':'Лучшая медиана у';
   const unitText=m==='ops_sec'?' оп/с':m==='bytes_op'?' Б/оп':'';
   $('insight').innerHTML=`${bestText} <strong>${algorithms[best.id].name}</strong> · <b>${fmt(best.v,m)}${unitText}</b>. ${message}`;
   $('q-table').innerHTML=table(['Алгоритм','оп/с','p50','p99','Б/оп','Ждут','В секции','По запускам · '+caption],
     rows.map(r=>tr(r.id,[...Object.keys(metrics),'mean_hold_ns'].map(k=>fmt(r.values[k].v,k))
       .concat(r.runs.map(run=>fmt(+run[m],m)).join(' / ')),state.focus)));
-  $('sample-count').textContent=`${algorithms[current.id].name} · входов по запускам: ${current.runs.map(r=>number(+r.samples)).join(' / ')}. Время в секции измерено по настенным часам. Столбец «Ждут» включает все незавершённые вызовы захвата.`;
+  $('sample-count').textContent=`${algorithms[current.id].name} · входов по запускам · ${current.runs.map(r=>number(+r.samples)).join(' / ')}. Время в секции измерено по настенным часам. Столбец «Ждут» включает все незавершённые вызовы захвата.`;
   renderLines(current,base);
   renderCross();
   renderHeat();
@@ -293,9 +293,9 @@ function renderLines(current,base) {
   $('lines').onclick=activate;
   $('lines').onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();activate(e)}};
   const diff=(current.v/base.v-1)*100;
-  const versus=!Number.isFinite(diff)?'':Math.abs(diff)<.1?'Разница с '+label(state.base)+' меньше 0,1%.':'Значение на '+number(Math.abs(diff),1)+'% '+(diff>0?'выше':'ниже')+' показателя '+label(state.base)+'.';
-  const detail=active===state.base?'Базовый алгоритм.':versus;
-  $('scale-note').innerHTML=`${symbol(active)} <b>${algorithms[active].name}</b> · ${detail} Выберите полосу или линию. Пунктир показывает базу.`;
+  const versus=!Number.isFinite(diff)?'':Math.abs(diff)<.1?'разница меньше 0,1%':(diff>0?'+':'−')+number(Math.abs(diff),1)+'% к '+label(state.base);
+  const detail=active===state.base?'базовый алгоритм':versus;
+  $('scale-note').innerHTML=`${symbol(active)} <b>${algorithms[active].name}</b> · ${detail}. База — пунктир.`;
 }
 function renderHeat(){
   const m=state.metric, higher=metrics[m][3];
@@ -308,17 +308,19 @@ function renderHeat(){
   $('reference').value=state.base;
   const ref=label(state.base);
   $('map-help').textContent=relative?
-    `Коэффициент выше 1 означает преимущество ${label(state.rival)}. Для ${higher?'скорости делим на результат '+ref:'этой метрики делим результат '+ref+' на результат выбранного алгоритма'}.`:
-    'В каждой ячейке указан алгоритм с лучшей медианой и её значение. Столбцы показывают число корутин.';
+    `${higher?label(state.rival)+' / '+ref:ref+' / '+label(state.rival)} · выше 1× — преимущество ${label(state.rival)}. Столбцы — число корутин.`:
+    'Столбцы — число корутин. Нажмите ячейку для сравнения всех шести алгоритмов.';
+  const pair=(p,n,d)=>{
+    const rows=sorted(series(n,d,p),higher);
+    return relative?[rows.find(r=>r.id===state.rival),rows.find(r=>r.id===state.base)]:rows.slice(0,2);
+  };
   const counts=new Map();
   let uncertain=0;
   let html='<div class="row-label">Работа</div>'+levels.map(n=>`<div>${n}</div>`).join('');
   for(const [d,work] of Object.entries(durations)){
     html+=`<div class="row-label">${work}</div>`;
     for(const n of levels){
-      const rows=sorted(series(n,d),higher);
-      const a=relative?rows.find(r=>r.id===state.rival):rows[0];
-      const b=relative?rows.find(r=>r.id===state.base):rows[1];
+      const [a,b]=pair(state.profile,n,d);
       const ratio=higher?a.v/b.v:b.v/a.v;
       const color=relative?(!Number.isFinite(ratio)||Math.abs(ratio-1)<.01?'#8390a8':ratio>1?'#008962':'#cb5522'):algorithms[a.id].color;
       const muted=overlap(a,b);
@@ -341,13 +343,18 @@ function renderHeat(){
   const parts=[...counts].sort((a,b)=>a[0]==='uncertain'?1:b[0]==='uncertain'?-1:b[1]-a[1]);
   const fill=k=>k==='uncertain'?'#dce2eb':algorithms[k].color;
   const title=k=>k==='uncertain'?'Есть пересечение':label(k);
+  let distinct=total-uncertain;
+  for(const p of Object.keys(profiles).filter(p=>p!==state.profile))for(const d of Object.keys(durations))for(const n of levels){
+    const [a,b]=pair(p,n,d);
+    if(!overlap(a,b))distinct++;
+  }
   const stack=parts.map(([k,count])=>`<span style="width:${100*count/total}%;background:${fill(k)}" title="${title(k)} · ${count}"></span>`).join('');
   const key=parts.map(([k,count])=>`<span><i class="dot" style="--c:${fill(k)}"></i> ${title(k)} <b>${count}</b></span>`).join('');
   $('map-summary').innerHTML=`<h3>Где различия заметнее</h3>
-    <p class="note">В ${total-uncertain} из ${total} режимов диапазоны ${relative?'выбранной пары':'двух первых мест'} не пересекаются. Цвет показывает, чья медиана лучше в этих режимах. Каждая нагрузка учитывается один раз.</p>
+    <p class="note">Диапазоны не пересекаются в ${total-uncertain} из ${total} режимов этого профиля и в ${distinct} из ${total*Object.keys(profiles).length} по всем профилям. Цвет отмечает лидера.</p>
     <div class="stack">${stack}</div><div class="key">${key}</div>`;
   $('heat-note').textContent='* Диапазоны повторов '+(relative?'двух выбранных алгоритмов':'первых двух мест')+
-    ' пересекаются. '+(relative?'Под коэффициентом показано значение выбранного алгоритма. ':'')+'Нажмите ячейку, чтобы открыть подробное сравнение.';
+    ' пересекаются.'+(relative?' Под коэффициентом — результат '+label(state.rival)+'.':'');
 }
 function initQueue(text){
   prepareQueue(text);
@@ -393,29 +400,31 @@ function renderJ(){
     const mean=k=>group.reduce((sum,r)=>sum+Number(r[k]),0)/group.length;
     const v=mean(key);
     const error=Number(group[0][alloc?'alloc_error':'error']);
-    return {id:group[0].implementation,v,lo:Math.max(0,v-error),hi:v+error,error,score:mean('value'),bytes:mean('bytes_op'),se:+group[0].error};
+    return {id:group[0].implementation,v,lo:Math.max(0,v-error),hi:v+error,error,score:mean('value'),bytes:mean('bytes_op'),allocError:+group[0].alloc_error,se:+group[0].error};
   }),rate&&!alloc);
   mark('j-mode',state.jmetric);
   $('j-mode').children[0].textContent=rate?'Операций/с':'Время на операцию';
   $('j-title').textContent=alloc?'Аллокации · Б/оп':rate?'Пропускная способность · оп/с':'Среднее время · нс/оп';
   $('j-direction').textContent=dir(rate&&!alloc);
   rank('j-rank',rows,format,state.jf,id=>{state.jf=id;renderJ()});
-  const focus=rows.find(r=>r.id===state.jf);
-  const base=rows.find(r=>r.id==='MY');
-  const current=focus===base?rows.find(r=>r!==base):focus;
+  const current=rows.find(r=>r.id===state.jf);
+  if(state.jb===state.jf)state.jb=state.jf==='MY'?'STRIPED':'MY';
+  $('j-base').value=state.jb;
+  const base=rows.find(r=>r.id===state.jb);
   const unit=alloc?'Б/оп':rate?'оп/с':'нс/оп';
-  $('j-label').textContent=cases[state.test][0];
+  $('j-label').textContent=state.test==='rejected'?'Цена отказа':state.test.startsWith('conflict')?'Поиск конфликта':state.test.startsWith('compatible')||state.test==='try-owners'?'Параллельная регистрация':state.test==='uncontended'?'Быстрый путь':'Передача доступа';
   $('j-info').textContent=cases[state.test][1];
   const showValue=r=>`${symbol(r.id)} ${label(r.id)} · ${fmt(r.v,format)} ${unit}`;
-  const ratio=compare(current.v,base.v,rate&&!alloc);
-  const desc='Память на операцию';
-  const lead=ratio+' · '+(rate?'оп/с к MyMutex':'ускорение относительно MyMutex');
-  $('j-compare').innerHTML=`<strong>${alloc?desc:lead}</strong><p>${showValue(current)}</p><p>${showValue(base)}</p>`;
-  $('j-limit').textContent=(overlap(base,current)?'Доверительные интервалы пересекаются. ':'Доверительные интервалы не пересекаются. ')+
-    'Выберите полосу для сравнения с MyMutex.'+(alloc?' Значения ниже 0,01 Б/оп показаны как ≈ 0.':'');
-  $('j-table').innerHTML=table(['Алгоритм',rate?'оп/с':'нс/оп','± JMH','Б/оп','JVM × итерации'],rows.map(r=>
-    tr(r.id,[fmt(r.score,rate?'ops_sec':'time'),fmt(r.se,rate?'ops_sec':'time'),fmt(r.bytes,'bytes_op'),'2 × 4'],state.jf)));
+  const diff=current.v-base.v;
+  const magnitude=rate&&!alloc?compact(Math.abs(diff)):number(Math.abs(diff),2);
+  const delta=(Math.abs(diff)<.01?'≈ 0':(diff>0?'+':'−')+magnitude)+' '+unit;
+  $('j-compare').innerHTML=`<strong>${delta}</strong><p>${showValue(current)}</p><p>${showValue(base)}</p>`;
+  $('j-limit').textContent=(overlap(base,current)?'Интервалы пересекаются.':'Интервалы не пересекаются.')+
+    (alloc?' Ниже 0,01 Б/оп округляем до нуля.':'');
+  $('j-table').innerHTML=table(['Алгоритм',rate?'оп/с':'нс/оп','± JMH','Б/оп','± Б/оп'],rows.map(r=>
+    tr(r.id,[fmt(r.score,rate?'ops_sec':'time'),fmt(r.se,rate?'ops_sec':'time'),fmt(r.bytes,'bytes_op'),fmt(r.allocError,'bytes_op')],state.jf)));
   renderGrid(alloc);
+  for(const button of $('findings').children)button.setAttribute('aria-pressed',String(button.dataset.test===state.test&&state.jmetric==='score'));
   save();
 }
 function initJmh(text){
@@ -423,6 +432,29 @@ function initJmh(text){
   for(const test in cases)for(const id of ids)if(jmh.get(test+'-'+id)?.length!==8)throw Error(test+' '+id);
   select('j-case',Object.fromEntries(Object.entries(cases).map(([k,v])=>[k,v[0]])),'test',renderJ);
   segments('j-mode',{score:'Скорость',alloc:'Аллокации'},'jmetric',renderJ);
+  select('j-base',names,'jb',()=>{
+    if(state.jf===state.jb)state.jf=state.jb==='STRIPED'?'MY':'STRIPED';
+    renderJ();
+  });
+  const mean=(test,id,key='value')=>jmh.get(test+'-'+id).reduce((sum,r)=>sum+Number(r[key]),0)/8;
+  const factor=(test,a,b)=>'В '+number(mean(test,a)/mean(test,b),2)+' раза';
+  const findings=[
+    ['compatible-8','STRIPED','Совместимые · 8 потоков',factor('compatible-8','STRIPED','MY')+' быстрее','Striped против MyMutex'],
+    ['rejected','STRIPED','Отказ · 1 владелец',factor('rejected','STRIPED','MY')+' дольше','Striped '+number(mean('rejected','STRIPED','bytes_op'))+' Б · MyMutex ≈ 0 Б'],
+    ['backlog','LAZY','Очередь · 128 запросов',factor('backlog','VERTEX','LAZY')+' быстрее','Lazy против Vertex']
+  ];
+  $('findings').innerHTML=findings.map(([test,id,title,score,detail])=>
+    `<button data-test="${test}" data-id="${id}"><span>${title}</span><b>${score}</b>${detail}</button>`).join('');
+  $('findings').onclick=e=>{
+    const button=e.target.closest('button');
+    if(!button)return;
+    $('j-case').value=state.test=button.dataset.test;
+    state.jmetric='score';
+    state.jf=button.dataset.id;
+    state.jb=state.test==='backlog'?'VERTEX':'MY';
+    renderJ();
+    jump('jmh');
+  };
   renderJ();
 }
 $('sources').innerHTML=[
@@ -438,8 +470,8 @@ const ready=Promise.all([
 
 function renderGrid(alloc){
   $('j-key').textContent=alloc
-    ? 'Байт на операцию. Меньше лучше. Значения ниже 0,01 Б/оп считаем равными нулю.'
-    : 'В верхних семи строках — млн операций/с, в нижних — нс/оп. Зелёным отмечено лучшее среднее в строке. Нажмите значение, чтобы посмотреть интервал.';
+    ? 'Зелёным отмечен минимум аллокаций в строке.'
+    : 'Зелёным отмечено лучшее среднее в строке. Нажмите значение, чтобы увидеть интервал.';
   const rows=Object.entries(cases).map(([test,[title]])=>{
     const groups=ids.map(id=>jmh.get(test+'-'+id));
     const rate=groups[0][0].unit==='ops/s' && !alloc;
@@ -486,7 +518,7 @@ function renderCross(){
     return `<div class="r-name">${symbol(id)}${label(id)}</div>`+row;
   }).join('');
   $('cross').innerHTML=`<div class="col-title">${higher?'Больше ↑':'Меньше ↓'}</div>${heads}${grid}`;
-  $('cross-help').textContent='Рамкой выделена лучшая медиана в каждом столбце. * Диапазоны первых двух мест пересекаются. Нажмите значение, чтобы посмотреть прогоны этого профиля.';
+  $('cross-help').textContent='Рамка — лучшая медиана. * Диапазоны двух лидеров пересекаются.';
   $('cross').onclick=e=>{
     const b=e.target.closest('button');
     if(!b)return;
