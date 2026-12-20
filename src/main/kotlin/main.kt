@@ -232,8 +232,7 @@ class MyMutex<Element>(
                 run tryAttach@{
                     if (currentNode.finished.load()) return@tryAttach
                     if (!symmetricRelation(element, currentNode.element)) return@tryAttach
-                    val dependenceNode = DependenceNode<Element>()
-                    dependenceNode.actualDependent = newNode
+                    val dependenceNode = DependenceNode<Element>(newNode)
                     currentNode.add(dependenceNode)
                     val dependenceWrapper = DependenceWrapper(dependenceNode)
                     if (!newNode.dependency.compareAndSet(newNodeDefaultDependenceWrapper, dependenceWrapper)) return@attachOrResume
@@ -324,7 +323,7 @@ class MyMutex<Element>(
                         val dependentNode = currentDependenceNode.actualDependent ?: break
                         val currentDependenceNodeWrapper = dependentNode.dependency.load() ?: break
                         if (currentDependenceNodeWrapper.node !== currentDependenceNode) break
-                        val newDependenceNodeWrapper = DependenceWrapper(currentDependenceNode, this)
+                        val newDependenceNodeWrapper = DependenceWrapper(currentDependenceNode)
                         if (dependentNode.dependency.compareAndSet(currentDependenceNodeWrapper, newDependenceNodeWrapper)) {
                             currentDependenceNode.acquiredWrapper = newDependenceNodeWrapper
                             break
@@ -349,10 +348,9 @@ class MyMutex<Element>(
                             if (dependentOnThisNode.finished.load()) return@currentDependenceNode
                             val currentDependenceNodeWrapper = currentDependenceNode.acquiredWrapper ?: return@currentDependenceNode
                             if (!symmetricRelation(dependentOnThisNode.element, currentNode.element)) return@currentDependenceNode
-                            val newDependenceNode = DependenceNode<Element>()
-                            currentDependenceNode.actualDependent = dependentOnThisNode
+                            val newDependenceNode = DependenceNode<Element>(dependentOnThisNode)
                             currentNode.add(newDependenceNode)
-                            val newDependenceNodeWrapper = DependenceWrapper(newDependenceNode, this)
+                            val newDependenceNodeWrapper = DependenceWrapper(newDependenceNode)
                             if (!dependentOnThisNode.dependency.compareAndSet(currentDependenceNodeWrapper, newDependenceNodeWrapper)) return@currentDependenceNode
                             if (
                                 (dependentOnThisNode.finished.load() || currentNode.finished.load())
@@ -471,8 +469,10 @@ class MyMutex<Element>(
         var secondaryNode: GeneralNode<Element>? = null,
     )
     
-    internal class DependenceNode<Element> {
-        internal var actualDependent: Node<Element>? = null
+    internal class DependenceNode<Element>(
+        actualDependent: Node<Element>,
+    ) {
+        internal var actualDependent: Node<Element>? = actualDependent
         internal var acquiredWrapper: DependenceWrapper<Element>? = null
         
         private val prev = AtomicReference<DependenceBackwardLink<Element>?>(null)
@@ -495,8 +495,8 @@ class MyMutex<Element>(
         ): Boolean = next.compareAndSet(expectedValue, newValue)
         
         internal fun dispose() {
-//            actualDependent = null
-//            acquiredWrapper = null
+            actualDependent = null
+            acquiredWrapper = null
         }
         
         internal fun remove() {
@@ -597,7 +597,6 @@ class MyMutex<Element>(
     
     internal data class DependenceWrapper<Element>(
         val node: DependenceNode<Element>?,
-        val owner: Node<Element>? = null,
     )
 }
 
@@ -613,6 +612,7 @@ fun main() {
     // because its body hangs at some iteration...
     // It's about from 50,000-th to 200.000-th iteration
     // that hangs on my laptop.
+    // UPD. Now, I don't detect any hangs in actual runs of the test.
     var counter = 0
     while (true) {
         counter++
