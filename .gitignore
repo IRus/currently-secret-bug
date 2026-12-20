@@ -89,6 +89,7 @@ fabric.properties
 
 ### Gradle template
 .gradle
+.kotlin/
 **/build/
 !src/**/build/
 
