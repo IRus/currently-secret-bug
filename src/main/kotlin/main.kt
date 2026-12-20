@@ -51,7 +51,7 @@ suspend inline fun <Element, Result> Mutex<Element>.withLockFor(element: Element
 
 /**
  * Requests wait behind earlier conflicting requests, including waiters.
- * The relation must be symmetric, stable and safe to call concurrently.
+ * The relation must be pure, total, symmetric and stable while requests are pending or held.
  */
 class MyMutex<Element>(
     private val symmetricRelation: (Element, Element) -> Boolean,

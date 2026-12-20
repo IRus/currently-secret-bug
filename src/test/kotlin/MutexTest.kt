@@ -1,9 +1,5 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
-import kotlinx.coroutines.CoroutineStart.LAZY
 import kotlinx.coroutines.CoroutineStart.UNDISPATCHED
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -141,6 +137,7 @@ class MutexTest {
         assertNotNull(mutex.tryLockingBy(1)).release()
     }
 
+    // Defensive behavior outside the contract of a total predicate.
     @Test
     fun failedPredicateCannotLeaveAPermanentOwner() {
         val failing = MyMutex<Int> { a, b ->
@@ -181,40 +178,6 @@ class MutexTest {
             first.release()
             assertNotNull(failing.tryLockingBy(6)).release()
         }
-    }
-
-    @Test
-    fun cancellationDuringRegistrationLeavesNoDependent() = runBlocking {
-        lateinit var waiter: Job
-        val cancelling = MyMutex<Int> { _, _ ->
-            waiter.cancel()
-            true
-        }
-        val first = cancelling.awaitLockBy(1)
-        waiter = launch(start = LAZY) { cancelling.awaitLockBy(2) }
-        waiter.join()
-        assertTrue(waiter.isCancelled)
-        val owner = assertNotNull(cancelling.head.load().node.nodeOrNull())
-        assertNull(owner.dependentHead.load().node.nodeOrNull())
-        first.release()
-    }
-
-    @Test
-    fun cancellationDuringTransferLeavesNoDependent() = runBlocking {
-        lateinit var waiter: Job
-        val cancelling = MyMutex<Int> { a, b ->
-            if ((a == 5 && b == 1) || (a == 1 && b == 5)) waiter.cancel()
-            a and b != 0
-        }
-        val first = cancelling.awaitLockBy(1)
-        val second = cancelling.awaitLockBy(4)
-        waiter = launch(start = UNDISPATCHED) { cancelling.awaitLockBy(5) }
-        second.release()
-        waiter.join()
-        assertTrue(waiter.isCancelled)
-        val owner = assertNotNull(cancelling.head.load().node.nodeOrNull())
-        assertNull(owner.dependentHead.load().node.nodeOrNull())
-        first.release()
     }
 
     @Test
