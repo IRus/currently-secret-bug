@@ -1,6 +1,7 @@
 package bench
 
 import GraphMutex
+import LazyGraphMutex
 import Mutex
 import MyMutex
 import kotlinx.coroutines.CompletableDeferred
@@ -14,11 +15,12 @@ import kotlinx.coroutines.withTimeout
 import withLockFor
 
 enum class Implementation {
-    MY, GRAPH;
+    MY, GRAPH, LAZY;
 
     fun create(relation: (Int, Int) -> Boolean): Mutex<Int> = when (this) {
         MY -> MyMutex(relation)
         GRAPH -> GraphMutex(relation)
+        LAZY -> LazyGraphMutex(relation)
     }
 }
 
