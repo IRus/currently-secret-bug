@@ -1,4 +1,4 @@
-"""Export the six-way benchmark to the two numeric CSV files used by GitHub Pages."""
+"""Export the six-way benchmark or verify all published benchmark data."""
 import argparse
 import csv
 from itertools import product
@@ -76,7 +76,8 @@ queue = Path("docs/battle.csv")
 jmh = Path("docs/jmh.csv")
 if args.verify:
     verify_queue(queue)
-    subprocess.run([sys.executable, "scripts/rejection_ab.py", "--verify"], check=True)
+    for experiment in ("rejection_ab", "stride_bench"):
+        subprocess.run([sys.executable, f"scripts/{experiment}.py", "--verify"], check=True)
     with jmh.open() as source:
         reader = csv.reader(source)
         require(next(reader) == columns, jmh)
