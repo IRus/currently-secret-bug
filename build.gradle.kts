@@ -31,7 +31,7 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
-    inputs.file("docs/traces.json")
+    inputs.files("docs/traces.json", "docs/shrink.json")
 }
 
 tasks.register<JavaExec>("jmh") {

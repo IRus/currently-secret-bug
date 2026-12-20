@@ -33,10 +33,50 @@ private fun Any.slots(stride: Int = 1): List<Any?> {
     return List(8) { slots.get(it * stride) }
 }
 
+internal fun StripedVertexMutex<*>.banksAtRest(): List<Any> = buildList {
+    var bank = this@banksAtRest.field("first")
+    var previous = -1L
+    while (bank != null) {
+        val base = bank.field("base") as Long
+        check(base > previous && bank.field("bypass") == null)
+        previous = base
+        check(bank.slots(bank.array("slots").length() / 8).all { it == null || it is Lock })
+        add(bank)
+        bank = bank.field("next")
+    }
+}
+
 private fun StripedVertexMutex<*>.bankSlots(): List<Any?> {
-    val bank = checkNotNull(field("first"))
-    check(bank.ref("next") == null)
+    val bank = banksAtRest().single()
     return bank.slots(bank.array("slots").length() / 8)
+}
+
+internal fun captureShrink(free: Int): String {
+    val graph = StripedVertexMutex<Int> { a, b -> a == b }
+    val owners = (1..17).associateWith { checkNotNull(graph.tryLockingBy(it)) }
+    val original = graph.banksAtRest()
+    fun snapshot() = graph.banksAtRest().map { bank ->
+        val base = bank.field("base") as Long
+        check(original[(base / 8).toInt()] === bank)
+        val slots = bank.slots(bank.array("slots").length() / 8)
+        mapOf("base" to base, "keys" to slots.map { it?.field("element") ?: 0 })
+    }
+    val frames = buildList {
+        add(snapshot())
+        for (i in 9..16) owners.getValue(i).release()
+        add(snapshot())
+        owners.getValue(17).release()
+        add(snapshot())
+        val last = checkNotNull(graph.tryLockingBy(18))
+        add(snapshot())
+        last.release()
+        for (i in 1 until free) owners.getValue(i).release()
+        add(snapshot())
+        owners.getValue(free).release()
+        add(snapshot())
+    }
+    for (i in free + 1..8) owners.getValue(i).release()
+    return frames.joinToString(",\n", "[\n", "\n]\n", transform = { it.json() })
 }
 
 private fun List<Any?>.cells() = joinToString("") {
@@ -242,10 +282,13 @@ internal fun checkBattleTraces(scenarios: List<List<DiagramTraceTest.Op>>) {
     }
     // Choose a real JVM thread with a reproducible initial bank offset. No production hooks.
     generateSequence { Thread(task) }.take(64).first { it.id % 8 == 0L }.start()
-    val actual = task.get(30, TimeUnit.SECONDS)
-    val file = File("docs/traces.json")
+    checkTrace("traces", task.get(30, TimeUnit.SECONDS))
+}
+
+internal fun checkTrace(name: String, actual: String) {
+    val file = File("docs/$name.json")
     if (!file.isFile || file.readText() != actual) {
-        File("build/traces.json").writeText(actual)
-        error("Inspect build/traces.json and update docs/traces.json")
+        File("build/$name.json").writeText(actual)
+        error("Inspect build/$name.json and update docs/$name.json")
     }
 }

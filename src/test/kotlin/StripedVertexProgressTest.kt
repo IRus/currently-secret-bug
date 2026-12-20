@@ -17,19 +17,18 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-@Timeout(20)
-class StripedVertexProgressTest {
-    private val stripe get() = Thread.currentThread().id and 7L
+abstract class StripedRaceFixture {
+    protected val stripe get() = Thread.currentThread().id and 7L
 
     // Choose a real JVM thread so the order of tentative slots is reproducible.
-    private fun <T> onStripe(slot: Long = (stripe + 4) and 7L, action: () -> T): FutureTask<T> {
+    protected fun <T> onStripe(slot: Long = (stripe + 4) and 7L, action: () -> T): FutureTask<T> {
         val task = FutureTask(action)
         generateSequence { Thread(task) }.take(64).first { it.id and 7L == slot }.start()
         return task
     }
 
     // Stop one thread in the bank scan without changing the relation's result.
-    private class Gate(a: Int, b: Int) {
+    protected class Gate(a: Int, b: Int) {
         private val pause = AtomicBoolean(true)
         private val reached = CountDownLatch(1)
         private val proceed = CountDownLatch(1)
@@ -48,7 +47,10 @@ class StripedVertexProgressTest {
             proceed.countDown()
         }
     }
+}
 
+@Timeout(20)
+class StripedVertexProgressTest : StripedRaceFixture() {
     @Test
     fun compatibleClaimsScanTheQueueOnlyOnce() = runBlocking {
         suspend fun visitsPerOwner(create: ((Int, Int) -> Boolean) -> Mutex<Int>): List<Int> {
