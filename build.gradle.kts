@@ -40,3 +40,23 @@ tasks.register<JavaExec>("jmh") {
     mainClass.set("org.openjdk.jmh.Main")
     javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
 }
+
+tasks.register<JavaExec>("queueBench") {
+    group = "benchmark"
+    classpath = jmh.runtimeClasspath
+    mainClass.set("bench.QueueBench")
+    javaLauncher.set(javaToolchains.launcherFor(java.toolchain))
+    jvmArgs("-Xms128m", "-Xmx512m")
+}
+
+// Allow the matrix runner to fork independent worker JVMs without starting Gradle per cell.
+tasks.register("queueRuntime") {
+    group = "benchmark"
+    dependsOn(jmh.classesTaskName)
+    val launcher = javaToolchains.launcherFor(java.toolchain)
+    val runtime = jmh.runtimeClasspath
+    doLast {
+        println(launcher.get().executablePath.asFile)
+        println(runtime.asPath)
+    }
+}

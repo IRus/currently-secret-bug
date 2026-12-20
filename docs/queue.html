@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Что происходит с очередью · MyMutex и GraphMutex</title>
+<style>
+:root {
+  color-scheme:light dark;
+  --bg:#f4f6fa; --panel:#fff; --text:#19283f; --sub:#506077; --line:#dae1ec;
+  --accent:#4138b8; --tint:#eeedff; --teal:#007461; --orange:#974406;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --bg:#0e1723; --panel:#192537; --text:#f4f7ff; --sub:#b4c4db; --line:#394c67;
+    --accent:#bdbafe; --tint:#2e3053; --teal:#73e8c1; --orange:#ffc48a;
+  }
+}
+* { box-sizing:border-box }
+body { margin:0; color:var(--text); background:var(--bg); font:15px/1.45 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+main { width:min(1250px,95%); margin:22px auto 38px }
+a { color:var(--accent); text-underline-offset:3px }
+header,nav,.top,.legend { display:flex; align-items:center; flex-wrap:wrap; gap:9px 16px }
+header,.top { justify-content:space-between }
+header { font-size:14px }
+h1,h2,p { margin:0 }
+h1 { font-size:clamp(25px,3vw,37px); line-height:1.2; margin:20px 0 7px; letter-spacing:-.03em }
+h2 { font-size:19px; line-height:1.3; letter-spacing:-.02em }
+p { color:var(--sub) }
+nav { margin:20px 0 10px; gap:6px }
+button,select { color:inherit; font:inherit; font-weight:550; border:1px solid var(--line); background:var(--panel); padding:9px 12px; min-height:42px; border-radius:9px; cursor:pointer }
+button:hover,select:hover { border-color:var(--accent) }
+button[aria-pressed=true] { background:var(--text); color:var(--panel); border-color:var(--text) }
+:focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+.layout { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:14px; align-items:start; margin:17px 0 }
+section { padding:18px; border:1px solid var(--line); border-radius:16px; background:var(--panel) }
+table { width:100%; border-collapse:collapse; text-align:right }
+th { font-weight:550 }
+th,td { padding:9px 2px; border-bottom:1px solid var(--line) }
+th:first-child { text-align:left }
+thead { font-size:13px; color:var(--sub) }
+small { display:block; font-size:12px; font-weight:450; color:var(--sub) }
+#matrix { table-layout:fixed; margin-top:6px; border-collapse:separate; border-spacing:4px }
+#matrix td,#matrix th { padding:0; border:0 }
+#matrix th { font-size:14px }
+#matrix th:first-child { width:95px }
+#matrix thead th:not(:first-child) { text-align:center }
+#matrix button { padding:6px 0; width:100%; background:color-mix(in srgb,var(--color) var(--opacity),var(--panel)); border:2px solid transparent; font-size:16px; line-height:1.5 }
+#matrix button[aria-pressed=true] { border-color:var(--accent); color:var(--accent) }
+#matrix button:hover { border-color:var(--accent) }
+#matrix small { font-size:11px; color:var(--text); white-space:nowrap }
+.legend { color:var(--sub); font-size:13px; margin:12px 0 5px }
+.legend b { font-weight:550 }
+.better { color:var(--teal) }
+.worse { color:var(--orange) }
+#detail .top { border-bottom:1px solid var(--line); padding-bottom:12px }
+#detail table { font-size:14px }
+#detail th { font-weight:500; color:var(--sub) }
+#detail td { font-weight:600 }
+#detail td,#detail th { padding:12px 4px }
+#detail tr.selected { background:var(--tint) }
+#detail p, .notes { margin-top:12px; font-size:14px }
+#detail td small { margin-top:2px; white-space:nowrap }
+#detail .tag { font-size:13px; color:var(--sub) }
+#detail a { font-size:14px }
+#method { display:grid; gap:9px }
+#method p { max-width:1100px }
+#method b { color:var(--text) }
+[hidden] { display:none!important }
+@media (max-width:1100px) {
+  .layout { grid-template-columns:minmax(0,1fr) }
+  #matrix small {font-size:12px}
+  #detail table {font-size:15px}
+}
+@media (max-width:650px) {
+  section { padding:10px }
+  nav { display:grid; grid-template-columns:1fr 1fr }
+  button,select { font-size:14px; padding:7px; min-height:44px }
+  #matrix small {display:none}
+  #matrix {border-spacing:2px}
+  #matrix th:first-child {width:64px}
+  #matrix th,#matrix button {font-size:clamp(11px,3.3vw,14px)}
+  #matrix button {letter-spacing:-.04em}
+  #detail table { font-size:13px }
+  #detail td,#detail th {padding:9px 2px}
+  #detail th {width:30%}
+  #detail small {font-size:11px}
+  #detail td {white-space:nowrap}
+  .notes .values {display:none}
+}
+@media (max-width:380px) {
+  #detail td small { font-size:10px; white-space:normal }
+}
+</style>
+<main>
+<header>
+  <a href="./">← Как работают мьютексы</a>
+  <a href="queue.csv" download>Все прогоны · CSV ↓</a>
+</header>
+<h1>Как растёт очередь корутин</h1>
+<p>Один экземпляр мьютекса, разная длительность работы под блокировкой. Ожидание измерено от попытки захвата до входа в критическую секцию.</p>
+<p id="status" role="status">Загружаются результаты…</p>
+<div id="app" hidden>
+  <nav aria-label="Распределение запросов">
+    <button data-profile="HOT">Один ресурс</button>
+    <button data-profile="MASKS">Маски 1…7</button>
+    <button data-profile="KEYS">Восемь ключей</button>
+    <button data-profile="PACED">Пауза 1 мс</button>
+  </nav>
+  <p id="description"></p>
+  <div class="layout">
+    <section>
+      <div class="top">
+        <h2>GraphMutex относительно MyMutex</h2>
+        <select id="metric" aria-label="Показатель для сравнения"></select>
+      </div>
+      <table id="matrix" aria-label="Изменение медианы показателя в процентах"></table>
+      <div class="legend"><b class="better" id="teal"></b><b class="worse" id="orange"></b></div>
+      <p class="notes">Изменение в процентах относительно MyMutex. <span class="values">Под ним значения MyMutex → GraphMutex в общих единицах. </span>Выберите ячейку, чтобы сравнить все показатели.</p>
+    </section>
+    <section id="detail" aria-live="polite"></section>
+  </div>
+</div>
+<section id="method">
+  <h2>Что именно измерено</h2>
+  <p><b>Время.</b> Нагрузка CPU занимает поток до достижения заданного времени. Варианты delay приостанавливают корутину внутри критической секции на заданное число миллисекунд. Каждая корутина запрашивает доступ снова после освобождения блокировки.</p>
+  <p><b>Очередь.</b> Среднее число ожидающих получено из суммы интервалов ожидания в окне замера. Здесь учтены сам захват и ожидание запуска уже разбуженной корутины. Число записей во внутреннем списке может быть меньше.</p>
+  <p><b>Аллокации.</b> Счётчики JVM охватывают все потоки процесса, включая планирование, таймеры и измерительный код. Объём памяти на одну операцию можно сравнивать при одинаковой нагрузке.</p>
+  <p><b>Разброс.</b> Сравниваются медианы по отдельным JVM. Для двух прогонов это среднее двух значений. Диапазон показывает минимум и максимум, а цвет — направление изменения. Небольшие различия могут быть шумом.</p>
+  <a href="https://github.com/IRus/currently-secret-bug/blob/graph-mutex/benchmarks/queues.md">Методика, ограничения и команды запуска ↗</a>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const labels = {
+  HOT: 'Все корутины запрашивают один ресурс. В критической секции одновременно находится один владелец.',
+  MASKS: 'Корутины получают маски от 1 до 7 по кругу. Маски 1 и 2 совместимы, маска 3 конфликтует с обеими. Запрос не обходит более ранний конфликт.',
+  KEYS: 'Восемь независимых ресурсов на одном мьютексе. При восьми корутинах у каждой свой ключ, при 1024 на один ключ претендуют 128 корутин.',
+  PACED: 'Контрольный опыт на 64 корутинах с одним ресурсом. После release каждая корутина делает delay(1) вне блокировки. Таймер входит в аллокации, а пауза исключена из времени ожидания.'
+}
+const metrics = {
+  ops_sec:'Операций/с', p50_ns:'Ожидание p50', p99_ns:'Ожидание p99',
+  bytes_op:'Байт на операцию', mean_waiting:'В среднем ждут', mean_hold_ns:'Время работы'
+}
+const tasks = {
+  c100:'100 нс', c1000:'1 мкс', c10000:'10 мкс', c100000:'100 мкс',
+  d1:'delay(1)',d10:'delay(10)',d100:'delay(100)'
+}
+const durations = [[1e9,'с'],[1e6,'мс'],[1e3,'мкс'],[1,'нс']]
+const numeric = new Intl.NumberFormat('ru-RU',{maximumSignificantDigits:4})
+const seconds = new Intl.NumberFormat('ru-RU',{maximumSignificantDigits:5})
+const compact = new Intl.NumberFormat('ru-RU',{maximumSignificantDigits:3})
+const clientsLabel = n => n+(n%10===4?' корутины':' корутин')
+const short = (v,k) => {
+  if(k==='mean_waiting' && v>=1000) return numeric.format(v)
+  if(k==='mean_waiting' && v<0.01) return compact.format(Number(v.toPrecision(2)))
+  return compact.format(v)
+}
+const unit = (field,value) => {
+  if (field.endsWith('_ns')) return durations.find(([scale])=>value>=scale) || [1,'нс']
+  if (field==='ops_sec' && value>=1e6) return [1e6,'млн']
+  if (field==='ops_sec' && value>=1e3) return [1e3,'тыс.']
+  return [1,'']
+}
+const median = a => (a[Math.floor(a.length/2)]+a[Math.floor((a.length-1)/2)])/2
+const cells = new Map()
+const key = (p,task,n) => [p,task,n].join('-')
+let profile='KEYS', task='c10000', clients=1024, field='ops_sec'
+function load(csv) {
+  const [header,...lines] = csv.trim().split(/\r?\n/)
+  const names = header.split(',')
+  for(const line of lines) {
+    const row = {}
+    line.split(',').forEach((value,i)=>row[names[i]]=isNaN(+value)?value:+value)
+    const id = key(row.profile, row.cpu_ns ? 'c'+row.cpu_ns : 'd'+row.delay_ms,row.clients)
+    if(!cells.has(id)) cells.set(id,{MY:[],GRAPH:[]})
+    cells.get(id)[row.implementation].push(row)
+  }
+  for(const pair of cells.values()) {
+    for(const name of ['MY','GRAPH']) {
+      const runs=pair[name]
+      if (!runs.length) throw Error('Неполная пара замеров')
+      pair[name] = {n:runs.length, samples:runs.reduce((a,r)=>a+r.samples,0)}
+      for (const f of Object.keys(metrics)) {
+        const a=runs.map(r=>r[f]).sort((a,b)=>a-b)
+        pair[name][f] = {value:median(a), min:a[0], max:a.at(-1)}
+      }
+    }
+  }
+}
+function select(t,n) {
+  task=t
+  clients=n
+  const p=cells.get(key(profile,t,n))
+  const fmt=(v,k)=> {
+    const [scale,suffix]=unit(k,v.value)
+    const format = scale===1e9 ? seconds.format : numeric.format
+    return format(v.value/scale)+' '+suffix+'<small>'+format(v.min/scale)+' – '+format(v.max/scale)+'</small>'
+  }
+  const lines=Object.entries(metrics).map(([k,label])=>
+    '<tr class="'+(k===field?'selected':'')+'"><th>'+label+'</th><td>'+fmt(p.MY[k],k)+'</td><td>'+fmt(p.GRAPH[k],k)+'</td></tr>')
+  $('detail').innerHTML = '<div class="top"><h2>'+tasks[t]+' · '+clientsLabel(n)+'</h2><span class="tag">'+p.MY.n+' JVM на вариант</span></div>'+
+    '<table><thead><tr><th>Показатель</th><th>MyMutex</th><th>GraphMutex</th></tr></thead><tbody>'+lines.join('')+
+    '<tr><th>Замеров ожидания</th><td>'+p.MY.samples.toLocaleString('ru-RU')+'</td><td>'+p.GRAPH.samples.toLocaleString('ru-RU')+'</td></tr></tbody></table>'+
+    '<p>Под медианой указан диапазон результатов отдельных JVM. Для p99 это разброс оценок p99 между прогонами.</p>'
+  document.querySelectorAll('#matrix button').forEach(b=>b.setAttribute('aria-pressed', b.dataset.id===key(profile,t,n)))
+  const hash='#'+key(profile,t,n)+'-'+field
+  if(location.hash!==hash) history.replaceState(null,'',hash)
+}
+function render() {
+  $('metric').value=field
+  const paced=profile==='PACED'
+  if(paced) { clients=64; if(task.startsWith('d')) task='c1000' }
+  const levels=paced?[64]:[8,64,256,1024]
+  const available=Object.keys(tasks).filter(t=>!paced||t.startsWith('c'))
+  document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.profile===profile))
+  $('description').textContent=labels[profile]
+  const up = field==='ops_sec'
+  const neutral = ['mean_waiting','mean_hold_ns'].includes(field)
+  $('teal').textContent = neutral?'':up?'Больше операций/с':field==='bytes_op'?'Меньше байт на операцию':'Короче ожидание'
+  $('orange').textContent = neutral?'':up?'Меньше операций/с':field==='bytes_op'?'Больше байт на операцию':'Дольше ожидание'
+  $('matrix').innerHTML = '<thead><tr><th>Корутины</th>'+levels.map(n=>'<th>'+n+'</th>').join('')+'</tr></thead>'
+  const body=$('matrix').createTBody()
+  for(const t of available) {
+    const tr=body.insertRow()
+    tr.innerHTML='<th scope="row">'+tasks[t]+'</th>'
+    for(const n of levels) {
+      const id=key(profile,t,n)
+      const p=cells.get(id)
+      const a=p.MY[field].value, b=p.GRAPH[field].value
+      const pct=(b/a-1)*100
+      const diff = (Math.abs(pct)<0.05?'≈ 0':(pct>0?'+':'−')+Math.abs(pct).toFixed(Math.abs(pct)<100 ? 1:0).replace('.',','))+'%'
+      const [scale,suffix] = unit(field,Math.max(a,b))
+      const txt=short(a/scale,field)+' → '+short(b/scale,field)+' '+suffix
+      const button=document.createElement('button')
+      button.style.setProperty('--color',neutral?'var(--accent)':(pct>0)===up?'var(--teal)':'var(--orange)')
+      button.style.setProperty('--opacity', (5+Math.min(27,Math.abs(pct)*0.45))+'%')
+      button.innerHTML=diff+'<small>'+txt+'</small>'
+      button.setAttribute('aria-label',tasks[t]+', '+clientsLabel(n)+', '+metrics[field]+', '+diff+', '+txt)
+      button.dataset.id=id
+      button.onclick=()=>select(t,n)
+      tr.insertCell().append(button)
+    }
+  }
+  select(task,clients)
+}
+function restore() {
+  const [p,t,n,k]=location.hash.slice(1).split('-')
+  if(cells.has(key(p,t,n)) && Object.hasOwn(metrics,k)) { profile=p; task=t; clients=+n; field=k }
+  render()
+}
+async function start() {
+  const data = await fetch('queue.csv')
+  if(!data.ok) throw Error(data.status)
+  load(await data.text())
+  Object.entries(metrics).forEach(([id,label])=>$('metric').add(new Option(label,id)))
+  $('metric').onchange=e=>{field=e.target.value; render()}
+  document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{profile=b.dataset.profile;render()})
+  window.addEventListener('hashchange',restore)
+  restore()
+  $('status').hidden=true
+  $('app').hidden=false
+}
+start().catch(e=>{ $('status').textContent='Не удалось прочитать замеры. Откройте CSV по ссылке выше.'; console.error(e) })
+</script>
+</html>

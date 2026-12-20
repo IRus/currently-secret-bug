@@ -63,6 +63,8 @@ sh gradlew test --tests '*LincheckTest.*Stress' --rerun
 
 Сравниваются исправленный `MyMutex` из форка и `GraphMutex`. [Версия для замеров](https://github.com/IRus/currently-secret-bug/tree/caf2942019618c2c994434ca1ff13152ca106e4a) · [Код нагрузок](src/jmh/kotlin/bench/Workload.kt#L25-L94) · [Настройки JMH](src/jmh/java/bench/MutexBenchmark.java) · [Измерения по итерациям](benchmarks/measurements.csv)
 
+[Отдельный эксперимент с 8–1024 корутинами](benchmarks/queues.md) измеряет пропускную способность, p50 и p99 ожидания, аллокации и среднее число ожидающих при разной длительности работы под блокировкой.
+
 | Сценарий | MyMutex, нс/оп | GraphMutex, нс/оп | MyMutex, Б/оп | GraphMutex, Б/оп |
 | --- | ---: | ---: | ---: | ---: |
 | `uncontended` — захват и освобождение | 25,73 ± 0,78 | 10,08 ± 0,09 | 288 | 48 |

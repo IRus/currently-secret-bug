@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.util.BitSet
 import java.util.IdentityHashMap
@@ -35,6 +36,32 @@ class DiagramTraceTest {
         javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)
 
     private fun BitSet.slots() = stream().toArray().joinToString(",", "[", "]")
+
+    // Verify the two fixed registration orders in benchmarks/queues.md independently of timing.
+    @Test
+    fun queueReportMatchesBothImplementations() = runBlocking {
+        var checks = 0
+        val relation = { a: Int, b: Int ->
+            checks++
+            a and b != 0
+        }
+        suspend fun trace(mutex: Mutex<Int>, keys: Int, lastChecks: Int, rows: Int? = null) {
+            val tickets = List(1024) { i ->
+                checks = 0
+                async(start = UNDISPATCHED) { mutex.tryOrAwaitLockBy(1 shl (i % keys)) }
+            }
+            assertEquals(lastChecks, checks)
+            assertEquals(keys, tickets.count { it.isCompleted })
+            if (mutex is GraphMutex<*>) {
+                assertEquals(rows, (mutex.field("rows") as List<*>).size)
+            }
+            withTimeout(5_000) { tickets.forEach { it.await().release() } }
+        }
+        trace(MyMutex(relation), keys = 1, lastChecks = 2)
+        trace(GraphMutex(relation), keys = 1, lastChecks = 2, rows = 0)
+        trace(MyMutex(relation), keys = 8, lastChecks = 16)
+        trace(GraphMutex(relation), keys = 8, lastChecks = 1031, rows = 1016)
+    }
 
     private fun record(steps: List<Op>) = runBlocking {
         val checks = mutableListOf<String>()
