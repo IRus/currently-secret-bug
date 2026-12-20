@@ -33,6 +33,12 @@ private fun Any.slots(stride: Int = 1): List<Any?> {
     return List(8) { slots.get(it * stride) }
 }
 
+private fun StripedVertexMutex<*>.bankSlots(): List<Any?> {
+    val bank = checkNotNull(field("first"))
+    check(bank.ref("next") == null)
+    return bank.slots(bank.array("slots").length() / 8)
+}
+
 private fun List<Any?>.cells() = joinToString("") {
     when (it?.javaClass?.simpleName) {
         null -> "."
@@ -106,23 +112,32 @@ private fun snapshot(mutex: Mutex<TraceKey>): Fields {
             fields["tickets"] = tickets
         }
         is LazyVertexGraphMutex, is StripedVertexMutex -> {
+            fun Any.vertexField(name: String) = if (mutex is StripedVertexMutex) field(name) else ref(name)
             val page = checkNotNull(mutex.ref("newest"))
             check(page.ref("older") == null)
             val cells = page.slots()
             fields["page"] = cells.cells()
             val vertices = cells.filterNotNull().filter { it.javaClass.simpleName == "Vertex" }.toMutableList()
             if (mutex is StripedVertexMutex) {
-                val bank = checkNotNull(mutex.field("first"))
-                check(bank.ref("next") == null)
-                val fast = bank.slots(bank.array("slots").length() / 8)
+                val fast = mutex.bankSlots()
                 fields["bank"] = fast.cells()
                 vertices.addAll(fast.filterNotNull())
+                mutex.field("probe")?.let { probe ->
+                    fields["probe"] = when (probe.javaClass.simpleName) {
+                        "Vertex" -> {
+                            check(fast.any { it === probe })
+                            probe.id()
+                        }
+                        "ScanOccupied" -> if (probe.field("lastSucceeded") == true) "scan1" else "scan0"
+                        else -> error("Unknown probe")
+                    }
+                }
             }
             for (p in vertices) {
-                var link = p.ref("children")
+                var link = p.vertexField("children")
                 while (link != null) {
                     val child = checkNotNull(link.field("child"))
-                    val state = checkNotNull(child.ref("state"))
+                    val state = checkNotNull(child.vertexField("state"))
                     check(link.field("edge") === state && state.field("parent") === p)
                     edges += child.id() + p.id()
                     link = link.field("next")
@@ -152,10 +167,17 @@ private fun capture(steps: List<DiagramTraceTest.Op>) = runBlocking {
         checks += a.id + b.id
         a.mask and b.mask != 0
     }
+    // At each predicate call, record whether the current try has already published a claim.
+    val checkSlots = mutableListOf<Int>()
+    lateinit var striped: StripedVertexMutex<TraceKey>
+    striped = StripedVertexMutex { a, b ->
+        checkSlots += striped.bankSlots().indexOfFirst { it?.id() == a.id }
+        relation(a, b)
+    }
     val implementations = mapOf(
         "MY" to MyMutex(relation), "GRAPH" to GraphMutex(relation),
         "LAZY" to LazyGraphMutex(relation), "VERTEX" to VertexGraphMutex(relation),
-        "HYBRID" to LazyVertexGraphMutex(relation), "STRIPED" to StripedVertexMutex(relation),
+        "HYBRID" to LazyVertexGraphMutex(relation), "STRIPED" to striped,
     )
     val held = mutableMapOf<Pair<String, String>, Lock>()
     val pending = mutableMapOf<Pair<String, String>, Deferred<Lock>>()
@@ -173,6 +195,7 @@ private fun capture(steps: List<DiagramTraceTest.Op>) = runBlocking {
         frame["waiting"] = waiting.joinToString("")
         for ((name, mutex) in implementations) {
             checks.clear()
+            checkSlots.clear()
             val request = name to op.id
             when (op.name) {
                 "try" -> {
@@ -200,7 +223,11 @@ private fun capture(steps: List<DiagramTraceTest.Op>) = runBlocking {
                 check(live.keys.indexOf(parent) < live.keys.indexOf(child))
                 check(live.getValue(parent) and live.getValue(child) != 0)
             }
-            frame[name] = fields + ("checks" to checks.toList())
+            val trace = fields + ("checks" to checks.toList())
+            frame[name] = if (mutex === striped && op.name == "try" && checks.isNotEmpty()) {
+                check(checkSlots.size == checks.size)
+                trace + ("checkSlots" to checkSlots.toList())
+            } else trace
         }
         frame.json()
     }

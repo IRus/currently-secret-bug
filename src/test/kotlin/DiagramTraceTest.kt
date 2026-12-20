@@ -21,6 +21,7 @@ class DiagramTraceTest {
         listOf(a, take("B", 6), take("C", 8), waitFor("D", 3), waitFor("E", 4), release("B"), release("A")),
         listOf(waitFor("A", 1), b, take("C", 4), waitFor("D", 3), release("A"),
             take("E", 1), release("B"), release("D"), take("E", 1)),
+        listOf(a, b, take("C", 2), take("D", 2), take("E", 1), take("F", 2), take("G", 4), take("H", 8)),
     )
 
     private fun Any.field(name: String): Any? =

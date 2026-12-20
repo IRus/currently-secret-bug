@@ -71,5 +71,19 @@ abstract class MutexScenarios(
                 thread { actor(::right) }
             }
         }
+        // A failed probe must not survive the release and reuse of its owner's slot.
+        addCustomScenario {
+            initial {
+                actor(::left)
+                actor(::both)
+            }
+            parallel {
+                thread {
+                    actor(::left)
+                    actor(::right)
+                }
+                thread { actor(::both) }
+            }
+        }
     }
 }

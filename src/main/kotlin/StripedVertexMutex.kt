@@ -1,5 +1,6 @@
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.lang.invoke.MethodHandles
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicReferenceArray
@@ -15,6 +16,13 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
         const val PAGE_SIZE = 8
         // Keep writes to neighbouring slots apart (128 bytes with compressed references).
         const val STRIDE = 32
+    }
+
+    private sealed interface Probe<out E>
+    private class ScanOccupied : Probe<Nothing> {
+        // Only this worker samples its outcomes. Other workers need no shared writes.
+        val observer = Thread.currentThread().id
+        var lastSucceeded = false
     }
 
     private sealed interface Slot<out E>
@@ -65,18 +73,31 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
         val index: Int,
         initial: State<E>,
         val bank: Bank<E>? = null,
-    ) : Slot<E>, Lock {
+    ) : Slot<E>, Probe<E>, Lock {
+        private companion object {
+            private val STATE = MethodHandles.lookup().findVarHandle(Vertex::class.java, "state", State::class.java)
+            private val CHILDREN = MethodHandles.lookup().findVarHandle(Vertex::class.java, "children", Link::class.java)
+        }
+
         // For try, (page, index) is the observed queue end. The slot is set before publication.
         var slot = 0
-        val state = AtomicReference(initial)
-        val children = AtomicReference<Link<E>?>(null)
+        @Volatile var state = initial
+            private set
+        @Volatile var children: Link<E>? = null
+
+        fun transition(expected: State<E>, update: State<E>) = STATE.compareAndSet(this, expected, update)
+        fun updateChildren(expected: Link<E>?, update: Link<E>?) = CHILDREN.compareAndSet(this, expected, update)
+        fun revoke() = STATE.compareAndExchange(this, Claiming, Retry) as State<*>
+
+        @Suppress("UNCHECKED_CAST") // Every state written to this vertex has the same E.
+        fun markRemoved() = STATE.getAndSet(this, Removed) as State<E>
 
         override fun release() = graph.remove(this)
 
         // Rare cancellation path. Copy the prefix, keeping concurrent readers' snapshots intact.
         fun unsubscribe(edge: Waiting<E>) {
             while (true) {
-                val old = children.get() ?: return
+                val old = children ?: return
                 var current = old
                 var prefix: ArrayList<Link<E>>? = null
                 while (current.edge !== edge) {
@@ -89,7 +110,7 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
                     val link = prefix[i]
                     head = Link(link.child, link.edge, head)
                 }
-                if (children.compareAndSet(old, head)) return
+                if (updateChildren(old, head)) return
             }
         }
     }
@@ -97,6 +118,22 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
     private val newest = AtomicReference(Page<E>(null))
 
     private val first = Bank<E>(0)
+
+    // One repeated blocker is a direct lookup. Different blockers justify checking the
+    // occupied slots that reserve already visits. Races may lose a hint, never a lock.
+    @Volatile private var probe: Probe<E>? = null
+
+    private fun remember(owner: Vertex<E>) {
+        val previous = probe
+        if (previous === owner) return
+        if (previous is Vertex) {
+            probe = ScanOccupied()
+            return
+        }
+        probe = owner
+        // Either remove sees the hint or this read observes the removal.
+        if (owner.state !== Held) probe = null
+    }
 
     private fun Page<E>.end(): Int {
         if (slots.get(PAGE_SIZE - 1) != null) return PAGE_SIZE
@@ -119,14 +156,20 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
     }
 
     // Only the starting offset depends on the thread. A lock may be released on any thread.
-    private fun reserve(element: E, page: Page<E>, end: Int): Vertex<E> {
-        val start = Thread.currentThread().id.toInt() and (PAGE_SIZE - 1)
+    private fun reserve(
+        element: E, page: Page<E>, end: Int, start: Int, scan: Boolean, checked: Vertex<E>?,
+    ): Vertex<E>? {
         var bank = first
         while (true) {
             var candidate: Vertex<E>? = null
             for (offset in 0 until PAGE_SIZE) {
                 val slot = (start + offset) and (PAGE_SIZE - 1)
-                if (bank[slot] != null) continue
+                val owner = bank[slot]
+                if (owner != null) {
+                    if (scan && owner !== checked && owner.state === Held &&
+                        symmetricRelation(element, owner.element)) return null
+                    continue
+                }
                 if (candidate == null) candidate = Vertex(this, element, page, end, Claiming, bank)
                 candidate.slot = slot
                 if (bank.put(slot, candidate)) return candidate
@@ -143,10 +186,10 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
 
     // Help lower numbered claims first. A higher numbered tentative claim can be revoked,
     // but only an actual owner justifies a rejection. No thread waits for a stalled claimant.
-    private fun decide(root: Vertex<E>): State<E> {
+    private fun decide(root: Vertex<E>, checked: Vertex<E>?): State<E> {
         var v = root
         retry@ while (true) {
-            val state = v.state.get()
+            val state = v.state
             if (state !== Claiming) {
                 if (v === root) {
                     if (state !== Held) v.bank!!.clear(v.slot, v)
@@ -162,17 +205,20 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
                 scan@ while (true) {
                     for (i in 0 until PAGE_SIZE) {
                         val other = bank[i] ?: continue
-                        if (other === v || !symmetricRelation(v.element, other.element)) continue
-                        var seen = other.state.get()
+                        // Only the root checked this exact vertex. Helpers and slot replacements must compare.
+                        if (other === v || (other === checked && v === root)) continue
+                        if (!symmetricRelation(v.element, other.element)) continue
+                        var seen: State<*> = other.state
                         if (seen === Claiming) {
                             if (bank.base + i < own.base + v.slot) {
                                 v = other
                                 continue@retry
                             }
-                            seen = other.state.compareAndExchange(Claiming, Retry)
+                            seen = other.revoke()
                             if (seen === Claiming) bank.clear(i, other)
                         }
                         if (seen === Held) {
+                            remember(other)
                             result = Rejected
                             break@scan
                         }
@@ -183,7 +229,7 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
             } catch (failure: Throwable) {
                 Failed(failure)
             }
-            if (v.state.compareAndSet(Claiming, decision)) {
+            if (v.transition(Claiming, decision)) {
                 if (decision !== Held) own.clear(v.slot, v)
                 if (v === root) return decision
             }
@@ -197,7 +243,7 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
         while (true) {
             for (i in limit - 1 downTo 0) {
                 val other = page.slots.get(i)
-                if (other is Vertex && other.state.get() !== Removed &&
+                if (other is Vertex && other.state !== Removed &&
                     symmetricRelation(element, other.element)) return other
             }
             page = page.previous() ?: return null
@@ -206,12 +252,32 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
     }
 
     override fun tryLockingBy(element: E): Lock? {
+        val current = probe
+        val hint = if (current is Vertex && current.state === Held) current else null
+        // The Held read witnesses a conflict. A miss cannot authorize a grant.
+        if (hint != null && symmetricRelation(element, hint.element)) return null
+        val lock = tryPublish(element, hint, current is ScanOccupied)
+        if (current is ScanOccupied && current.observer == Thread.currentThread().id) {
+            // Alternating hits and misses benefit from the scan. Drop it after two successes.
+            if (lock != null && current.lastSucceeded && probe === current) probe = null
+            current.lastSucceeded = lock != null
+        }
+        return lock
+    }
+
+    private fun tryPublish(element: E, hint: Vertex<E>?, scan: Boolean): Lock? {
+        val start = Thread.currentThread().id.toInt() and (PAGE_SIZE - 1)
         while (true) {
             val page = newest.get()
             val end = page.end()
             if (conflict(element, page, end) != null) return null
-            val v = reserve(element, page, end)
-            when (val decision = decide(v)) {
+            val checked = hint ?: first[start]?.takeIf { it.state === Held }
+            if (hint == null && checked != null && symmetricRelation(element, checked.element)) {
+                if (!scan) remember(checked)
+                return null
+            }
+            val v = reserve(element, page, end, start, scan, checked) ?: return null
+            when (val decision = decide(v, checked)) {
                 Held -> return v
                 Rejected -> return null
                 Retry -> continue
@@ -222,6 +288,8 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
     }
 
     override suspend fun awaitLockBy(element: E): Lock = suspendCancellableCoroutine { continuation ->
+        // Once requests queue up, prefer the existing newest-first queue scan.
+        if (probe != null) probe = null
         val v = enqueue(element)
         continuation.invokeOnCancellation { v.release() }
         advance(v, Registering, v, continuation)
@@ -237,7 +305,7 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
             for (i in start until PAGE_SIZE) {
                 val other = bank[i] ?: continue
                 if (!symmetricRelation(element, other.element)) continue
-                when (other.state.compareAndExchange(Claiming, Retry)) {
+                when (other.revoke()) {
                     Held -> return other
                     Claiming -> bank.clear(i, other)
                     else -> Unit
@@ -254,30 +322,30 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
     ) {
         var state = expected
         var before = cursor
-        while (v.state.get() === state) {
+        while (v.state === state) {
             val parent = try {
                 predecessor(v.element, before)
             } catch (failure: Throwable) {
-                if (v.state.compareAndSet(state, Held)) {
+                if (v.transition(state, Held)) {
                     v.release()
                     continuation.resumeWithException(failure)
                 }
                 return
             }
             if (parent == null) {
-                if (v.state.compareAndSet(state, Held)) continuation.resume(v)
+                if (v.transition(state, Held)) continuation.resume(v)
                 return
             }
             val edge = Waiting(parent, continuation)
-            if (!v.state.compareAndSet(state, edge)) return
+            if (!v.transition(state, edge)) return
 
             // Publish before rechecking both endpoints. A missed removal is repaired here.
             while (true) {
-                val head = parent.children.get()
-                if (v.state.get() !== edge) return
-                if (parent.state.get() === Removed) break
-                if (!parent.children.compareAndSet(head, Link(v, edge, head))) continue
-                if (v.state.get() === edge && parent.state.get() !== Removed) return
+                val head = parent.children
+                if (v.state !== edge) return
+                if (parent.state === Removed) break
+                if (!parent.updateChildren(head, Link(v, edge, head))) continue
+                if (v.state === edge && parent.state !== Removed) return
                 parent.unsubscribe(edge)
                 break
             }
@@ -287,8 +355,9 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
     }
 
     private fun remove(v: Vertex<E>) {
-        val old = v.state.getAndSet(Removed)
+        val old = v.markRemoved()
         if (v.bank != null) {
+            if (probe === v) probe = null
             v.bank.clear(v.slot, v)
         } else if (v.page.slots.compareAndSet(v.index, v, Retired) &&
             v.page.retired.incrementAndGet() == PAGE_SIZE) {
@@ -298,7 +367,7 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
         if (old is Waiting) old.parent.unsubscribe(old)
 
         // Keep the list visible while transferring, so a repeated release can help.
-        val head = v.children.get() ?: return
+        val head = v.children ?: return
         if (head.next == null) {
             advance(head.child, head.edge, v, head.edge.continuation)
         } else {
@@ -314,16 +383,18 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
                 advance(child.child, child.edge, v, child.edge.continuation)
             }
         }
-        v.children.set(null)
+        v.children = null
     }
 
     internal fun holdsOnly(lock: Lock): Boolean {
+        val cached = probe
+        if (cached is Vertex && cached !== lock) return false
         var found = false
         var bank = first
         while (true) {
             for (i in 0 until PAGE_SIZE) {
                 val v = bank[i] ?: continue
-                if (v !== lock || v.state.get() !== Held || v.children.get() != null) return false
+                if (v !== lock || v.state !== Held || v.children != null) return false
                 found = true
             }
             bank = bank.next.get() ?: break
@@ -333,7 +404,7 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
             for (i in 0 until PAGE_SIZE) {
                 val v = page.slots.get(i)
                 if (v !is Vertex) continue
-                if (v !== lock || v.state.get() !== Held || v.children.get() != null) return false
+                if (v !== lock || v.state !== Held || v.children != null) return false
                 found = true
             }
             page = page.previous() ?: return found
