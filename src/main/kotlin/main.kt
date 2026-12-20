@@ -13,7 +13,8 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.InvocationKind
 import kotlin.contracts.contract
-import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.tanh
 
 // API
@@ -48,6 +49,10 @@ suspend inline fun <Element, Result> Mutex<Element>.withLockFor(element: Element
 
 // Implementation
 
+/**
+ * Requests wait behind earlier conflicting requests, including waiters.
+ * The relation must be symmetric, stable and safe to call concurrently.
+ */
 class MyMutex<Element>(
     private val symmetricRelation: (Element, Element) -> Boolean,
 ) : Mutex<Element> {
@@ -55,17 +60,6 @@ class MyMutex<Element>(
     internal val tail = AtomicReference(BackwardLink(GeneralNode.of(this)))
     
     companion object {
-        private fun CancellableContinuation<Lock>.justResume(
-            lock: Lock,
-            onCancellation: ((Throwable, Lock, CoroutineContext) -> Unit)? = null
-        ) {
-            resume(lock, onCancellation)
-        }
-        
-        private fun Node<*>.resumeContinuation() {
-            continuation.also { continuation = null }?.justResume(this)
-        }
-        
         @IgnorableReturnValue
         private inline fun <Element> GeneralNode<Element>.checkEqualityAndSetNext(
             expectedNode: GeneralNode<Element>,
@@ -183,84 +177,52 @@ class MyMutex<Element>(
         }
     }
     
-    private fun add(node: Node<Element>) {
+    private inline fun add(
+        element: Element,
+        continuation: CancellableContinuation<Lock>? = null,
+        checkHead: (GeneralNode<Element>) -> Unit = {},
+    ): Node<Element> {
+        var headLink = head.load()
+        checkHead(headLink.node)
+        val node = Node(continuation, element, symmetricRelation)
         node.storePrev(BackwardLink(GeneralNode.of(this)))
-        val nextLinkToNewNode = ForwardLink(GeneralNode.of(node), true)
-        var headLink: ForwardLink<Element>
+        val nextLinkToNewNode = ForwardLink(GeneralNode.of(node))
         while (true) {
-            headLink = head.load()
             node.storeNext(headLink)
             if (head.compareAndSet(headLink, nextLinkToNewNode)) break
+            headLink = head.load()
+            checkHead(headLink.node)
         }
-        node.continuation?.invokeOnCancellation { node.release() }
+        continuation?.invokeOnCancellation { node.release() }
         Pathfinder(headLink.node, GeneralNode.of(node)).run()
+        return node
     }
-    
+
     override fun tryLockingBy(element: Element): Lock? {
-        val newNode = Node(continuation = null, element = element, symmetricRelation = symmetricRelation)
-        
-        add(newNode)
-        
-        run {
-            var currentNode = newNode.loadNext().node.nodeOrNull()
-            while (currentNode != null) {
-                run {
-                    if (currentNode.finished.load()) return@run
-                    if (symmetricRelation(element, currentNode.element)) {
-                        newNode.release()
-                        return null
-                    }
-                }
-                currentNode = currentNode.loadNext().node.nodeOrNull()
+        // Only a new head can introduce a conflict. Each head update creates a fresh link.
+        return add(element) { start ->
+            var current = start.nodeOrNull()
+            while (current != null) {
+                if (!current.finished.load() && symmetricRelation(element, current.element)) return null
+                current = current.loadNext().node.nodeOrNull()
             }
         }
-        
-        return newNode
     }
-    
+
     override suspend fun awaitLockBy(element: Element): Lock = suspendCancellableCoroutine { continuation ->
-        val newNode = Node(continuation = continuation, element = element, symmetricRelation = symmetricRelation)
-        val newNodeDefaultDependenceWrapper = DependenceWrapper<Element>(null)
-        newNode.dependency.store(newNodeDefaultDependenceWrapper)
-        
-        add(newNode)
-        
-        run attachOrResume@{
-            var currentNode = newNode.loadNext().node.nodeOrNull()
-            while (currentNode != null) {
-                if (newNode.finished.load()) return@attachOrResume
-                run tryAttach@{
-                    if (currentNode.finished.load()) return@tryAttach
-                    if (!symmetricRelation(element, currentNode.element)) return@tryAttach
-                    val dependenceNode = DependenceNode<Element>(newNode)
-                    currentNode.add(dependenceNode)
-                    val dependenceWrapper = DependenceWrapper(dependenceNode)
-                    if (!newNode.dependency.compareAndSet(newNodeDefaultDependenceWrapper, dependenceWrapper)) return@attachOrResume
-                    if (
-                        (newNode.finished.load() || currentNode.finished.load())
-                        && newNode.dependency.compareAndSet(dependenceWrapper, newNodeDefaultDependenceWrapper)
-                    ) {
-                        dependenceNode.remove()
-                        dependenceNode.dispose()
-                    } else return@attachOrResume
-                }
-                currentNode = currentNode.loadNext().node.nodeOrNull()
-            }
-            
-            newNode.resumeContinuation()
-        }
+        val node = add(element, continuation)
+        node.attachOrResume(node.loadNext().node)
     }
-    
+
     internal class Node<Element>(
         var continuation: CancellableContinuation<Lock>?,
         val element: Element,
         val symmetricRelation: (Element, Element) -> Boolean,
     ) : Lock {
-        //        internal val state = AtomicReference(State.Created)
         internal val finished = AtomicBoolean(false)
         internal val dependentHead = AtomicReference(DependenceForwardLink(DependenceGeneralNode.of(this)))
         internal val dependentTail = AtomicReference(DependenceBackwardLink(DependenceGeneralNode.of(this)))
-        internal val dependency = AtomicReference<DependenceWrapper<Element>?>(null)
+        private val dependency = AtomicReference<DependenceNode<Element>?>(null)
         
         private val prev = AtomicReference<BackwardLink<Element>?>(null)
         internal fun loadPrev(): BackwardLink<Element> = prev.load()!!
@@ -303,87 +265,49 @@ class MyMutex<Element>(
             Pathfinder(next.node, this.loadPrev().node).run()
         }
         
+        internal fun attachOrResume(start: GeneralNode<Element>) {
+            var current = start.nodeOrNull()
+            while (current != null) {
+                if (finished.load()) return
+                val conflict = try {
+                    !current.finished.load() && symmetricRelation(element, current.element)
+                } catch (failure: Throwable) {
+                    release()
+                    continuation.also { continuation = null }?.resumeWithException(failure)
+                    return
+                }
+                if (conflict) {
+                    val link = DependenceNode(this)
+                    current.add(link)
+                    // Only the registering thread can publish. Release and cancellation
+                    // compete with rollback for this exact, never-reused link.
+                    dependency.store(link)
+                    if (!finished.load() && !current.finished.load()) return
+                    if (!dependency.compareAndSet(link, null)) return
+                    link.remove()
+                }
+                current = current.loadNext().node.nodeOrNull()
+            }
+            continuation.also { continuation = null }?.resume(this)
+        }
+
         override fun release() {
             if (finished.exchange(true)) return
             remove()
-            run {
-                val dependenceNode = dependency.exchange(null)?.node
-                if (dependenceNode !== null) {
-                    dependenceNode.remove()
-                    dependenceNode.dispose()
+            dependency.exchange(null)?.remove()
+
+            var link = dependentHead.load().node.nodeOrNull()
+            while (link != null) {
+                val waiter = link.actualDependent
+                if (waiter.dependency.compareAndSet(link, null)) {
+                    link.remove()
+                    waiter.attachOrResume(loadNext().node)
                 }
-            }
-            
-            var startDependenceNode = dependentHead.load().node.nodeOrNull()
-            
-            run {
-                var currentDependenceNode = startDependenceNode
-                while (currentDependenceNode !== null) {
-                    while (true) {
-                        val dependentNode = currentDependenceNode.actualDependent ?: break
-                        val currentDependenceNodeWrapper = dependentNode.dependency.load() ?: break
-                        if (currentDependenceNodeWrapper.node !== currentDependenceNode) break
-                        val newDependenceNodeWrapper = DependenceWrapper(currentDependenceNode)
-                        if (dependentNode.dependency.compareAndSet(currentDependenceNodeWrapper, newDependenceNodeWrapper)) {
-                            currentDependenceNode.acquiredWrapper = newDependenceNodeWrapper
-                            break
-                        }
-                    }
-                    currentDependenceNode = currentDependenceNode.loadNext().node.nodeOrNull()
-                }
-            }
-            
-            var currentNode = loadNext().node.nodeOrNull()
-            while (currentNode !== null) {
-                while (startDependenceNode !== null && !startDependenceNode.loadNext().isAlive) {
-                    startDependenceNode = startDependenceNode.loadNext().node.nodeOrNull()
-                }
-                if (startDependenceNode === null) break
-                run currentNode@{
-                    var currentDependenceNode = startDependenceNode
-                    while (currentDependenceNode !== null) {
-                        if (currentNode.finished.load()) return@currentNode
-                        run currentDependenceNode@{
-                            val dependentOnThisNode = currentDependenceNode.actualDependent ?: return@currentDependenceNode
-                            if (dependentOnThisNode.finished.load()) return@currentDependenceNode
-                            val currentDependenceNodeWrapper = currentDependenceNode.acquiredWrapper ?: return@currentDependenceNode
-                            if (!symmetricRelation(dependentOnThisNode.element, currentNode.element)) return@currentDependenceNode
-                            val newDependenceNode = DependenceNode<Element>(dependentOnThisNode)
-                            currentNode.add(newDependenceNode)
-                            val newDependenceNodeWrapper = DependenceWrapper(newDependenceNode)
-                            if (!dependentOnThisNode.dependency.compareAndSet(currentDependenceNodeWrapper, newDependenceNodeWrapper)) return@currentDependenceNode
-                            if (
-                                (dependentOnThisNode.finished.load() || currentNode.finished.load())
-                                && dependentOnThisNode.dependency.compareAndSet(newDependenceNodeWrapper, currentDependenceNodeWrapper)
-                            ) {
-                                newDependenceNode.remove()
-                                newDependenceNode.dispose()
-                            } else {
-                                currentDependenceNode.remove()
-                                currentDependenceNode.dispose()
-                            }
-                        }
-                        currentDependenceNode = currentDependenceNode.loadNext().node.nodeOrNull()
-                    }
-                }
-                currentNode = currentNode.loadNext().node.nodeOrNull()
-            }
-            
-            var currentDependenceNode = startDependenceNode
-            while (currentDependenceNode !== null) {
-                run {
-                    val dependentOnThisNode = currentDependenceNode.actualDependent ?: return@run
-                    if (dependentOnThisNode.finished.load()) return@run
-                    val currentDependenceNodeWrapper = currentDependenceNode.acquiredWrapper ?: return@run
-                    if (dependentOnThisNode.dependency.compareAndSet(currentDependenceNodeWrapper, null)) dependentOnThisNode.resumeContinuation()
-                }
-//                currentDependenceNode.remove()
-//                currentDependenceNode.dispose()
-                currentDependenceNode = currentDependenceNode.loadNext().node.nodeOrNull()
+                link = link.loadNext().node.nodeOrNull()
             }
         }
     }
-    
+
     @Suppress("UNCHECKED_CAST")
     @JvmInline
     internal value class GeneralNode<Element> private constructor(private val value: Any) {
@@ -470,11 +394,8 @@ class MyMutex<Element>(
     )
     
     internal class DependenceNode<Element>(
-        actualDependent: Node<Element>,
+        val actualDependent: Node<Element>,
     ) {
-        internal var actualDependent: Node<Element>? = actualDependent
-        internal var acquiredWrapper: DependenceWrapper<Element>? = null
-        
         private val prev = AtomicReference<DependenceBackwardLink<Element>?>(null)
         internal fun loadPrev(): DependenceBackwardLink<Element> = prev.load()!!
         internal fun storePrev(newValue: DependenceBackwardLink<Element>) {
@@ -493,11 +414,6 @@ class MyMutex<Element>(
             expectedValue: DependenceForwardLink<Element>,
             newValue: DependenceForwardLink<Element>
         ): Boolean = next.compareAndSet(expectedValue, newValue)
-        
-        internal fun dispose() {
-            actualDependent = null
-            acquiredWrapper = null
-        }
         
         internal fun remove() {
             var next: DependenceForwardLink<Element>
@@ -595,9 +511,6 @@ class MyMutex<Element>(
         var secondaryNode: DependenceGeneralNode<Element>? = null,
     )
     
-    internal data class DependenceWrapper<Element>(
-        val node: DependenceNode<Element>?,
-    )
 }
 
 
