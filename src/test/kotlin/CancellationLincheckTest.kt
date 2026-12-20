@@ -5,8 +5,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import org.jetbrains.lincheck.Lincheck
-import org.jetbrains.lincheck.LincheckSettings
 import org.jetbrains.lincheck.datastructures.Operation
 import kotlin.test.Test
 
@@ -59,29 +57,29 @@ abstract class CancellationScenarios(create: ((Int, Int) -> Boolean) -> Mutex<In
     }
 
     @Test
-    fun registration() = checkRace(transfer = false)
+    fun registration() = checkRace(transfer = false, useStress = false)
 
     @Test
-    fun transfer() = checkRace(transfer = true)
+    fun registrationStress() = checkRace(transfer = false, useStress = true)
 
-    private fun checkRace(transfer: Boolean) {
-        val settings = LincheckSettings {
-            modelChecking()
-            scenarioGeneration {
-                sequentialSpecification = Spec::class.java
-                randomScenarios = 0
-                invocationsPerScenario = 1_000
-                minimizeFailedScenario = false
-                addCustomScenario {
-                    if (transfer) initial { actor(::prepareTransfer) }
-                    parallel {
-                        thread { if (transfer) actor(::releaseSecond) else actor(::register) }
-                        thread { actor(::cancel) }
-                    }
-                    post { actor(::retained) }
+    @Test
+    fun transfer() = checkRace(transfer = true, useStress = false)
+
+    @Test
+    fun transferStress() = checkRace(transfer = true, useStress = true)
+
+    private fun checkRace(transfer: Boolean, useStress: Boolean) =
+        runLincheck(this::class, useStress, modelInvocations = 1_000) {
+            sequentialSpecification = Spec::class.java
+            randomScenarios = 0
+            minimizeFailedScenario = false
+            addCustomScenario {
+                if (transfer) initial { actor(::prepareTransfer) }
+                parallel {
+                    thread { if (transfer) actor(::releaseSecond) else actor(::register) }
+                    thread { actor(::cancel) }
                 }
+                post { actor(::retained) }
             }
         }
-        Lincheck.runConcurrentTest(settings, this::class)
-    }
 }

@@ -1,7 +1,5 @@
 import kotlinx.coroutines.sync.Mutex as CoroutineMutex
 import kotlinx.coroutines.sync.withLock
-import org.jetbrains.lincheck.Lincheck
-import org.jetbrains.lincheck.LincheckSettings
 import org.jetbrains.lincheck.datastructures.Operation
 import kotlin.test.Test
 
@@ -46,26 +44,24 @@ abstract class WaiterScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
     }
 
     @Test
-    fun transferAndCancellation() {
-        val settings = LincheckSettings {
-            modelChecking()
-            scenarioGeneration {
-                sequentialSpecification = Spec::class.java
-                operationsBefore = 0
-                operationsAfter = 0
-                threads = 3
-                operationsPerThread = 1
-                randomScenarios = 10
-                invocationsPerScenario = 100
-                addCustomScenario {
-                    parallel {
-                        thread { actor(::releaseLeft) }
-                        thread { actor(::releaseRight) }
-                        thread { actor(::increment) }
-                    }
-                }
+    fun transferAndCancellation() = checkScenarios(useStress = false)
+
+    @Test
+    fun transferAndCancellationStress() = checkScenarios(useStress = true)
+
+    private fun checkScenarios(useStress: Boolean) = runLincheck(this::class, useStress) {
+        sequentialSpecification = Spec::class.java
+        operationsBefore = 0
+        operationsAfter = 0
+        threads = 3
+        operationsPerThread = 1
+        randomScenarios = 10
+        addCustomScenario {
+            parallel {
+                thread { actor(::releaseLeft) }
+                thread { actor(::releaseRight) }
+                thread { actor(::increment) }
             }
         }
-        Lincheck.runConcurrentTest(settings, this::class)
     }
 }

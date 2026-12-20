@@ -1,5 +1,3 @@
-import org.jetbrains.lincheck.Lincheck
-import org.jetbrains.lincheck.LincheckSettings
 import org.jetbrains.lincheck.datastructures.Operation
 import kotlin.test.Test
 
@@ -49,24 +47,22 @@ abstract class MutexScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
     }
 
     @Test
-    fun tryAndRelease() {
-        val settings = LincheckSettings {
-            modelChecking()
-            scenarioGeneration {
-                sequentialSpecification = Spec::class.java
-                threads = 3
-                operationsPerThread = 2
-                randomScenarios = 20
-                invocationsPerScenario = 100
-                addCustomScenario {
-                    initial { actor(::left) }
-                    parallel {
-                        thread { actor(::both) }
-                        thread { actor(::right) }
-                    }
-                }
+    fun tryAndRelease() = checkScenarios(useStress = false)
+
+    @Test
+    fun tryAndReleaseStress() = checkScenarios(useStress = true)
+
+    private fun checkScenarios(useStress: Boolean) = runLincheck(this::class, useStress) {
+        sequentialSpecification = Spec::class.java
+        threads = 3
+        operationsPerThread = 2
+        randomScenarios = 20
+        addCustomScenario {
+            initial { actor(::left) }
+            parallel {
+                thread { actor(::both) }
+                thread { actor(::right) }
             }
         }
-        Lincheck.runConcurrentTest(settings, this::class)
     }
 }

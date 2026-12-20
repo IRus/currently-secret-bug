@@ -41,18 +41,27 @@ suspend fun updateBoth() = mutex.withLockFor(3) {
 sh gradlew build
 ```
 
+Следующая команда повторяет только восемь тестов Lincheck Stress для обеих реализаций.
+
+```sh
+sh gradlew test --tests '*LincheckTest.*Stress' --rerun
+```
+
 | Проверка | Код |
 | --- | --- |
-| Строгий отказ, передача после двух освобождений, отмена при регистрации и передаче | Lincheck 4.0 для обеих реализаций — [try](src/test/kotlin/MutexLincheckTest.kt#L36-L71), [await](src/test/kotlin/WaiterLincheckTest.kt#L33-L70), [cancel](src/test/kotlin/CancellationLincheckTest.kt#L43-L86) |
+| Строгий отказ, передача после двух освобождений, отмена при регистрации и передаче | Lincheck 4.0 для обеих реализаций — [try](src/test/kotlin/MutexLincheckTest.kt#L34-L67), [await](src/test/kotlin/WaiterLincheckTest.kt#L31-L66), [cancel](src/test/kotlin/CancellationLincheckTest.kt#L41-L84) |
 | Порядок, повторный `release()`, отмена после передачи, конкурентные маски | [Общие тесты](src/test/kotlin/MutexTest.kt#L56-L142) и [стресс-тест](src/test/kotlin/MutexTest.kt#L186-L216) |
 | Сравнение с последовательной моделью после каждого из 2000 шагов, совместимые читатели | [GraphMutexTest](src/test/kotlin/GraphMutexTest.kt#L20-L55) |
 | 130 владельцев и 130 ожидающих, переиспользование слотов, отмена из возобновлённой корутины | [Тесты графа](src/test/kotlin/GraphMutexTest.kt#L57-L137) |
 
-На [версии для сравнения](https://github.com/IRus/currently-secret-bug/tree/caf2942019618c2c994434ca1ff13152ca106e4a) прошли 38 тестов, из них 16 для `MyMutex` и 22 для `GraphMutex`. Lincheck проверяет для каждой реализации 32 сценария с лимитом 100 запусков каждого и два сценария отмены с лимитом 1000. Модель памяти последовательно согласованная. В обоих тестах с приостановкой Lincheck предупредил, что не смог определить смещение поля `arg$1`. Прохождение ограниченного набора расписаний не доказывает корректность при любом чередовании потоков.
+[Оба режима Lincheck](src/test/kotlin/LincheckRunner.kt) используют общие последовательные спецификации, настройки генерации и явно заданные сценарии.
+
+- **Model checking** управляет переключениями потоков при последовательной согласованности. На каждую реализацию приходится 32 сценария с лимитом 100 запусков и две гонки отмены с лимитом 1000. В тестах с приостановкой Lincheck предупреждал, что не смог определить смещение поля `arg$1`.
+- **Stress** выполняет каждый из 34 сценариев по 10 000 раз под планировщиком JVM. За один прогон обеих реализаций это 680 000 запусков. Повторный запуск может дать другое чередование потоков. Успешный прогон не гарантирует видимость всех записей при любом расписании.
 
 ## Производительность
 
-Сравниваются исправленный `MyMutex` из форка и `GraphMutex`. [Код нагрузок](src/jmh/kotlin/bench/Workload.kt#L25-L94) · [Настройки JMH](src/jmh/java/bench/MutexBenchmark.java) · [Измерения по итерациям](benchmarks/measurements.csv)
+Сравниваются исправленный `MyMutex` из форка и `GraphMutex`. [Версия для замеров](https://github.com/IRus/currently-secret-bug/tree/caf2942019618c2c994434ca1ff13152ca106e4a) · [Код нагрузок](src/jmh/kotlin/bench/Workload.kt#L25-L94) · [Настройки JMH](src/jmh/java/bench/MutexBenchmark.java) · [Измерения по итерациям](benchmarks/measurements.csv)
 
 | Сценарий | MyMutex, нс/оп | GraphMutex, нс/оп | MyMutex, Б/оп | GraphMutex, Б/оп |
 | --- | ---: | ---: | ---: | ---: |
