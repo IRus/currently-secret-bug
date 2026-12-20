@@ -5,8 +5,11 @@ import org.jetbrains.lincheck.LincheckSettings
 import org.jetbrains.lincheck.datastructures.Operation
 import kotlin.test.Test
 
-class WaiterLincheckTest {
-    private val mutex = MyMutex<Int> { a, b -> a and b != 0 }
+class WaiterLincheckTest : WaiterScenarios(::MyMutex)
+class GraphWaiterLincheckTest : WaiterScenarios(::GraphMutex)
+
+abstract class WaiterScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
+    private val mutex = create { a, b -> (a and b) != 0 }
     private val left = checkNotNull(mutex.tryLockingBy(1))
     private val right = checkNotNull(mutex.tryLockingBy(2))
     private var count = 0
@@ -63,6 +66,6 @@ class WaiterLincheckTest {
                 }
             }
         }
-        Lincheck.runConcurrentTest(settings, WaiterLincheckTest::class)
+        Lincheck.runConcurrentTest(settings, this::class)
     }
 }

@@ -10,8 +10,11 @@ import org.jetbrains.lincheck.LincheckSettings
 import org.jetbrains.lincheck.datastructures.Operation
 import kotlin.test.Test
 
-class CancellationLincheckTest {
-    private val mutex = MyMutex<Int> { a, b -> (a and b) != 0 }
+class CancellationLincheckTest : CancellationScenarios(::MyMutex)
+class GraphCancellationLincheckTest : CancellationScenarios(::GraphMutex)
+
+abstract class CancellationScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
+    private val mutex = create { a, b -> (a and b) != 0 }
     private val first = checkNotNull(mutex.tryLockingBy(1))
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     private lateinit var second: Lock
@@ -39,6 +42,8 @@ class CancellationLincheckTest {
     @Operation
     fun retained(): Boolean {
         // Only the first owner and at most one dependency can remain after both actors finish.
+        if (mutex is GraphMutex) return !mutex.holdsOnly(first)
+        check(mutex is MyMutex)
         val owner = checkNotNull(mutex.head.load().node.nodeOrNull())
         check(owner === first)
         val waiter = owner.dependentHead.load().node.nodeOrNull()?.actualDependent ?: return false
@@ -77,6 +82,6 @@ class CancellationLincheckTest {
                 }
             }
         }
-        Lincheck.runConcurrentTest(settings, CancellationLincheckTest::class)
+        Lincheck.runConcurrentTest(settings, this::class)
     }
 }

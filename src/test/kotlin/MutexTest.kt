@@ -22,9 +22,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @Timeout(30)
-class MutexTest {
-    private val mutex = MyMutex<Int> { a, b -> a and b != 0 }
-
+class MutexTest : MutexContractTest(::MyMutex) {
     @Test
     fun retryChecksNewRequestsAndSkipsTheKnownSuffix() = runBlocking {
         for (newKey in listOf(2, 4)) {
@@ -53,6 +51,11 @@ class MutexTest {
             first.release()
         }
     }
+}
+
+@Timeout(30)
+abstract class MutexContractTest(private val create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
+    protected val mutex = create { a, b -> a and b != 0 }
 
     @Test
     fun oneReleaseCanGrantTwoDisjointRequests() = runBlocking {
@@ -140,7 +143,7 @@ class MutexTest {
     // Defensive behavior outside the contract of a total predicate.
     @Test
     fun failedPredicateCannotLeaveAPermanentOwner() {
-        val failing = MyMutex<Int> { a, b ->
+        val failing = create { a, b ->
             if (a != b) error("predicate")
             true
         }
@@ -152,7 +155,7 @@ class MutexTest {
 
     @Test
     fun predicateFailureDuringAwaitUnlinksWaiter() = runBlocking {
-        val failing = MyMutex<Int> { a, b ->
+        val failing = create { a, b ->
             if (a != b) error("predicate")
             true
         }
@@ -165,7 +168,7 @@ class MutexTest {
     @Test
     fun predicateFailureDuringTransferReachesWaiter() = runBlocking {
         supervisorScope {
-            val failing = MyMutex<Int> { a, b ->
+            val failing = create { a, b ->
                 if (a or b == 7) error("predicate")
                 a and b != 0
             }

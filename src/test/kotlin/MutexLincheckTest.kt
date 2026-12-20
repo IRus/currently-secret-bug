@@ -3,8 +3,11 @@ import org.jetbrains.lincheck.LincheckSettings
 import org.jetbrains.lincheck.datastructures.Operation
 import kotlin.test.Test
 
-class MutexLincheckTest {
-    private val mutex = MyMutex<Int> { a, b -> a and b != 0 }
+class MutexLincheckTest : MutexScenarios(::MyMutex)
+class GraphMutexLincheckTest : MutexScenarios(::GraphMutex)
+
+abstract class MutexScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
+    private val mutex = create { a, b -> (a and b) != 0 }
     private val locks = arrayOfNulls<Lock>(4)
 
     // Each slot has a single writer. Different slots can request overlapping resources.
@@ -64,6 +67,6 @@ class MutexLincheckTest {
                 }
             }
         }
-        Lincheck.runConcurrentTest(settings, MutexLincheckTest::class)
+        Lincheck.runConcurrentTest(settings, this::class)
     }
 }
