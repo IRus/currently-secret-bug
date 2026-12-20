@@ -63,6 +63,8 @@ class DiagramTraceTest {
         trace(GraphMutex(relation), keys = 8, lastChecks = 1031, rows = 1016)
         trace(LazyGraphMutex(relation), keys = 1, lastChecks = 2)
         trace(LazyGraphMutex(relation), keys = 8, lastChecks = 16)
+        trace(LazyVertexGraphMutex(relation), keys = 1, lastChecks = 2)
+        trace(LazyVertexGraphMutex(relation), keys = 8, lastChecks = 16)
     }
 
     @Test
@@ -86,6 +88,7 @@ class DiagramTraceTest {
         }
         trace(GraphMutex(relation), expected = 32)
         trace(LazyGraphMutex(relation), expected = 32 * 32)
+        trace(LazyVertexGraphMutex(relation), expected = 32 * 32)
     }
 
     private fun record(steps: List<Op>) = runBlocking {

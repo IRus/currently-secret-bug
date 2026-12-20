@@ -6,8 +6,11 @@ import org.jetbrains.lincheck.datastructures.Operation
 import kotlin.test.Test
 
 /** Removing an interior waiter races with its parent transferring the whole sibling list. */
-class LazySiblingLincheckTest {
-    private val mutex = LazyGraphMutex<Int> { a, b -> a and b != 0 }
+class LazySiblingLincheckTest : SiblingScenarios(::LazyGraphMutex)
+class LazyVertexSiblingLincheckTest : SiblingScenarios(::LazyVertexGraphMutex)
+
+abstract class SiblingScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
+    private val mutex = create { a, b -> a and b != 0 }
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     private fun request(mask: Int) = scope.launch(start = UNDISPATCHED) {
         mutex.awaitLockBy(mask).release()
@@ -33,7 +36,13 @@ class LazySiblingLincheckTest {
         owner.release()
         if (!left.isCompleted || !replacement.isCompleted) return false
         val probe = mutex.tryLockingBy(7) ?: return false
-        return mutex.holdsOnly(probe).also { probe.release() }
+        val clean = when (mutex) {
+            is LazyGraphMutex -> mutex.holdsOnly(probe)
+            is LazyVertexGraphMutex -> mutex.holdsOnly(probe)
+            else -> error("Unknown graph")
+        }
+        probe.release()
+        return clean
     }
 
     class Spec {
