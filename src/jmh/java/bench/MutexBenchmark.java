@@ -10,20 +10,38 @@ import java.util.concurrent.TimeUnit;
 @Measurement(iterations = 5, time = 1)
 @Fork(value = 2, jvmArgsAppend = {"-Xms512m", "-Xmx512m"})
 public class MutexBenchmark {
-    private final Workload workload = new Workload();
+    @State(Scope.Thread)
+    public static class Subject {
+        @Param({"MY", "GRAPH"})
+        public Implementation implementation;
+        Workload workload;
+
+        @Setup public void setup() { workload = new Workload(implementation); }
+    }
+
+    private final Workload standard = new Workload(Implementation.MY);
     private static final int BATCH = Workload.WORKERS * Workload.REPEATS;
 
-    @Benchmark public void uncontended() { workload.uncontended(); }
-    @Benchmark public void rejected() { workload.rejected(); }
-    @Benchmark public void scan32() { workload.scan32(); }
-    @Benchmark public void standardUncontended() { workload.standardUncontended(); }
+    @Benchmark public void uncontended(Subject s) { s.workload.uncontended(); }
+    @Benchmark public void rejected(Subject s) { s.workload.rejected(); }
+    @Benchmark public void scan32(Subject s) { s.workload.scan32(); }
+    @Benchmark public void standardUncontended() { standard.standardUncontended(); }
 
     @Benchmark @OperationsPerInvocation(BATCH)
-    public int shared() { return workload.shared(); }
+    public int shared(Subject s) { return s.workload.shared(); }
 
     @Benchmark @OperationsPerInvocation(BATCH)
-    public int distinct() { return workload.distinct(); }
+    public int distinct(Subject s) { return s.workload.distinct(); }
 
     @Benchmark @OperationsPerInvocation(BATCH)
-    public int standardShared() { return workload.standardShared(); }
+    public int masks(Subject s) { return s.workload.masks(); }
+
+    @Benchmark @OperationsPerInvocation(Workload.QUEUED)
+    public int backlog(Subject s) { return s.workload.backlog(); }
+
+    @Benchmark @OperationsPerInvocation(Workload.QUEUED)
+    public int fanOut(Subject s) { return s.workload.fanOut(); }
+
+    @Benchmark @OperationsPerInvocation(BATCH)
+    public int standardShared() { return standard.standardShared(); }
 }

@@ -1,32 +1,48 @@
 package bench
 
+import GraphMutex
+import Mutex
 import MyMutex
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Mutex as CoroutineMutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import withLockFor
 
-class Workload {
+enum class Implementation {
+    MY, GRAPH;
+
+    fun create(relation: (Int, Int) -> Boolean): Mutex<Int> = when (this) {
+        MY -> MyMutex(relation)
+        GRAPH -> GraphMutex(relation)
+    }
+}
+
+class Workload(implementation: Implementation) {
     companion object {
         const val WORKERS = 7
         const val REPEATS = 512
+        const val QUEUED = 128
     }
 
-    private val custom = MyMutex<Int> { a, b -> a == b }
-    private val standard = Mutex()
-    private val busy = MyMutex<Int> { a, b -> a == b }.apply { checkNotNull(tryLockingBy(0)) }
-    private val many = MyMutex<Int> { a, b -> a == b }.apply {
+    private val custom = implementation.create { a, b -> a == b }
+    private val standard = CoroutineMutex()
+    private val overlapping = implementation.create { a, b -> a and b != 0 }
+    private val wildcard = implementation.create { a, b -> a == 0 || b == 0 || a == b }
+    private val busy = implementation.create { a, b -> a == b }.apply { checkNotNull(tryLockingBy(0)) }
+    private val many = implementation.create { a, b -> a == b }.apply {
         repeat(32) { checkNotNull(tryLockingBy(it)) }
     }
 
     fun uncontended() = checkNotNull(custom.tryLockingBy(0)).release()
     fun rejected() = check(busy.tryLockingBy(0) == null)
-    fun scan32() = checkNotNull(many.tryLockingBy(32)).release()
+    fun scan32() = compatibleAfterScan(32)
+    fun compatibleAfterScan(key: Int) = checkNotNull(many.tryLockingBy(key)).release()
+    fun conflictAfterScan() = check(many.tryLockingBy(0) == null)
 
     fun standardUncontended() {
         check(standard.tryLock())
@@ -35,6 +51,28 @@ class Workload {
 
     fun shared() = batch { custom.withLockFor(0) { counters[0]++ } }
     fun distinct() = batch { custom.withLockFor(it) { counters[it]++ } }
+    fun masks() = batch { worker ->
+        val mask = worker + 1
+        overlapping.withLockFor(mask) { counters[mask.countTrailingZeroBits()]++ }
+    }
+
+    // Measure queue buildup and handoff without spreading the workers over multiple threads.
+    fun backlog() = queued(custom) { 0 }
+    fun fanOut() = queued(wildcard) { it + 1 }
+
+    private inline fun queued(mutex: Mutex<Int>, crossinline key: (Int) -> Int): Int = runBlocking {
+        var count = 0
+        val owner = checkNotNull(mutex.tryLockingBy(0))
+        withTimeout(10_000) {
+            repeat(QUEUED) { worker ->
+                launch(start = CoroutineStart.UNDISPATCHED) { mutex.withLockFor(key(worker)) { count++ } }
+            }
+            owner.release()
+        }
+        check(count == QUEUED)
+        count
+    }
+
     fun standardShared() = batch { standard.withLock { counters[0]++ } }
 
     private val counters = IntArray(WORKERS)
