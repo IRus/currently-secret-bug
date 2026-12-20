@@ -1,4 +1,4 @@
-"""Recompile Striped for each slot spacing, then run isolated, counterbalanced JMH forks."""
+"""Compare slot spacing or post-peak shrinkage in isolated, counterbalanced JMH forks."""
 import argparse
 import csv
 from hashlib import sha256
@@ -6,12 +6,14 @@ from itertools import permutations, product
 import json
 from math import isclose, isfinite
 from pathlib import Path
-from shutil import copy, copytree
 from statistics import mean
 import subprocess
 
+from jmh_runtime import before_shrink, compile_mutex, harness
+
 build = Path("build/stride")
 layout = Path("docs/stride_layout.csv")
+trim_layout = Path("docs/shrink_layout.csv")
 layout_fields = ("stride", "iteration", "array_length", "banks", "allocated_bytes")
 columns = ("scenario", "threads", "variant", "round", "iteration", "ops_sec", "bytes_op")
 variants = ("1", "4", "8", "16", "32", "MY")
@@ -24,6 +26,15 @@ recheck = [("fresh", 8), ("fresh", 16), ("live32", 8), ("live1024", 8)]
 series = [
     (Path("docs/stride.csv"), cases, orders),
     (Path("docs/stride_check.csv"), recheck, list(permutations(("8", "16", "32")))),
+]
+trim_cases = list(product(("fresh", "drained32", "drained256", "drained1024", "last1024", "live8",
+                           "live32", "live1024", "rotating", "mixed"), (1, 8, 16)))
+trim_cases += [("burst32", 1), ("burst1024", 1)]
+thresholds = ("T2", "T4", "T6", "T7")
+threshold_orders = [tuple(thresholds[(i + shift) % 4] for i in (0, 1, 3, 2)) for shift in range(4)]
+trim_series = [
+    (Path("docs/shrink_threshold.csv"), [("fresh", t) for t in (9, 16, 12)], threshold_orders),
+    (Path("docs/shrink.csv"), trim_cases, list(permutations(("32", "TRIM", "MY")))),
 ]
 
 
@@ -42,35 +53,25 @@ def write(file, header, rows):
         writer.writerows(rows)
 
 
-def runtime():
-    gradle = ["sh", "gradlew", "--no-daemon", "--no-watch-fs",
-              "-Pkotlin.compiler.execution.strategy=in-process", "--console=plain", "-q"]
-    java, cp = subprocess.check_output([*gradle, "queueRuntime"], text=True).strip().splitlines()[-2:]
-    paths = {"MY": cp, "32": cp}
-    for variant in variants[:-2]:
-        directory = (build / f"stride-{variant}").resolve()
-        directory.mkdir(parents=True, exist_ok=True)
-        for file in ("build.gradle.kts", "settings.gradle.kts", "gradle.properties"):
-            copy(file, directory)
-        source = directory / "src/main"
-        copytree("src/main", source, dirs_exist_ok=True)
-        file = source / "kotlin/StripedVertexMutex.kt"
-        code = file.read_text()
-        pattern = "const val STRIDE = 32"
-        if code.count(pattern) != 1:
-            raise ValueError("Check the production slot spacing")
-        file.write_text(code.replace(pattern, f"const val STRIDE = {variant}"))
-        subprocess.run([*gradle, "-p", directory, "classes"], check=True)
-        paths[variant] = f"{directory}/build/classes/kotlin/main:{cp}"
-        print(f"Compiled STRIDE={variant}", flush=True)
+def runtime(shrink=False):
+    java, cp = harness()
+    paths = {"MY": cp, "TRIM": cp, "T7": cp}
+    # Rebuild the historical, non-shrinking version even at the original stride.
+    for step in (("32",) if shrink else variants[:-1]):
+        paths[step] = compile_mutex(cp, build / before_shrink / step, before_shrink,
+                                    ("const val STRIDE = 32", f"const val STRIDE = {step}"))
+    if shrink:
+        for step in thresholds[:-1]:
+            paths[step] = compile_mutex(cp, build / step, change=(
+                "const val TRIM_FREE = 7", f"const val TRIM_FREE = {step[1:]}"))
     return java, paths
 
 
-def verify_layout(rows):
-    missing = set(product(variants[:-1], range(1, 6)))
+def verify_layout(rows, steps):
+    missing = set(product(steps, range(1, 6)))
     for step, iteration, length, count, allocated in rows:
         key = step, int(iteration)
-        if (key not in missing or int(length) != int(step) * 8 or int(count) != 4096
+        if (key not in missing or int(length) != (32 if step == "TRIM" else int(step)) * 8 or int(count) != 4096
                 or int(allocated) <= int(count) * int(length) * 4):
             raise ValueError(f"Bad bank allocation sample {key}")
         missing.remove(key)
@@ -79,25 +80,31 @@ def verify_layout(rows):
     print(f"Verified {len(rows)} bank allocation measurements")
 
 
-def measure_layout(java, paths):
+def measure_layout(java, paths, output, steps):
     rows = []
-    for step in variants[:-1]:
+    for step in steps:
         cmd = [java, "-Xms512m", "-Xmx512m", "-cp", paths[step], "scripts/BankBytes.java"]
         samples = subprocess.check_output(cmd, text=True).splitlines()
         for i, sample in enumerate(csv.reader(samples), 1):
             rows.append((step, i, *sample))
-    verify_layout(rows)
-    write(layout, layout_fields, rows)
+    verify_layout(rows, steps)
+    write(output, layout_header(output), rows)
+
+
+def layout_header(file):
+    return ("variant", *layout_fields[1:]) if file == trim_layout else layout_fields
 
 
 def workload(case):
+    if case.startswith("burst"):
+        return case, 0, "LIVE"
     if case in ("rotating", "mixed"):
-        return case, 32, False
+        return case, 32, "LIVE"
     if case == "fresh":
-        return "acquire", 0, False
+        return "acquire", 0, "LIVE"
     if case.startswith("drained"):
-        return "acquire", int(case[7:]), True
-    return "acquire", int(case[4:]), False
+        return "acquire", int(case[7:]), "DRAINED"
+    return "acquire", int(case[4:]), "LAST" if case.startswith("last") else "LIVE"
 
 
 def samples(file, target, threads, params):
@@ -120,10 +127,10 @@ def samples(file, target, threads, params):
 def measure(java, paths, results, resume, scenarios, schedule):
     for rnd in range(1, len(schedule) + 1):
         for i, (case, threads) in enumerate(scenarios):
-            method, peak, drained = workload(case)
+            method, peak, population = workload(case)
             target = f"bench.StrideBenchmark.{method}"
             for variant in schedule[(rnd - 1 + i) % len(schedule)]:
-                params = dict(variant=variant, peak=str(peak), drained=str(drained).lower())
+                params = dict(variant=variant, peak=str(peak), population=population)
                 label = f"{case}-{threads}-{variant}-{rnd}"
                 result = results / f"{label}.json"
                 if not (resume and result.is_file()):
@@ -152,11 +159,12 @@ def verify(rows, scenarios, schedule):
         missing.remove(key)
     if missing:
         raise ValueError(f"Missing {len(missing)} measurements")
-    print(f"Verified {len(rows)} slot spacing measurements")
+    print(f"Verified {len(rows)} table measurements")
 
 
 def run(java, paths, resume, experiments=series):
-    inputs = [Path(__file__), Path("build.gradle.kts"), Path("gradle.properties"), Path("settings.gradle.kts")]
+    inputs = [Path(__file__), Path(__file__).with_name("jmh_runtime.py"),
+              Path("build.gradle.kts"), Path("gradle.properties"), Path("settings.gradle.kts")]
     for root in ("src/main", "src/jmh"):
         inputs.extend(sorted(p for p in Path(root).rglob("*") if p.is_file()))
     digest = sha256(b"\0".join(p.read_bytes() for p in inputs)).hexdigest()
@@ -170,16 +178,19 @@ def run(java, paths, resume, experiments=series):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shrink", action="store_true", help="Compare shrinking and fixed tables with MyMutex")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--verify", action="store_true", help="Validate the published CSV without running JMH")
     mode.add_argument("--resume", action="store_true", help="Reuse complete forks of this build")
     args = parser.parse_args()
+    output, steps, experiments = (trim_layout, ("32", "TRIM"), trim_series) if args.shrink else (
+        layout, variants[:-1], series)
     if args.verify:
-        verify_layout(read(layout, layout_fields))
-        for file, scenarios, schedule in series:
+        verify_layout(read(output, layout_header(output)), steps)
+        for file, scenarios, schedule in experiments:
             verify(read(file, columns), scenarios, schedule)
     else:
         build.mkdir(parents=True, exist_ok=True)
-        java, paths = runtime()
-        measure_layout(java, paths)
-        run(java, paths, args.resume)
+        java, paths = runtime(args.shrink)
+        measure_layout(java, paths, output, steps)
+        run(java, paths, args.resume, experiments)

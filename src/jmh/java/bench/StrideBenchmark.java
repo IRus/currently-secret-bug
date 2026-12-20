@@ -12,15 +12,18 @@ import java.util.concurrent.TimeUnit;
 @Measurement(iterations = 5, time = 500, timeUnit = TimeUnit.MILLISECONDS)
 @Fork(value = 1, jvmArgsAppend = {"-Xms512m", "-Xmx512m"})
 public class StrideBenchmark {
-    @Param("32") public String variant;
+    @Param("TRIM") public String variant;
     @Param("32") public int peak;
-    @Param("false") public boolean drained;
+    @Param("LIVE") public Population population;
     private StrideWorkload workload;
 
     @Setup public void setup(BenchmarkParams params) {
-        workload = new StrideWorkload(variant, peak, drained);
-        if (!params.getBenchmark().endsWith(".acquire")) {
-            if (peak != 32 || drained) throw new IllegalArgumentException("Need 32 live owners");
+        String method = params.getBenchmark();
+        int batch = method.endsWith(".burst32") ? 32 : method.endsWith(".burst1024") ? 1024 : 0;
+        if (batch > 0 && params.getThreads() != 1) throw new IllegalArgumentException("Single-thread burst");
+        workload = new StrideWorkload(variant, batch == 0 ? peak : 0, population, batch);
+        if (method.endsWith(".rotating") || method.endsWith(".mixed")) {
+            if (peak != 32 || population != Population.LIVE) throw new IllegalArgumentException("Need 32 live owners");
             workload.reject(0);
             workload.reject(1);
         }
@@ -37,6 +40,14 @@ public class StrideBenchmark {
     }
 
     @Benchmark public void acquire(Worker w) { workload.pair(w.key); }
+
+    @TearDown public void checkAfterBurst() { workload.checkAfterBurst(); }
+
+    @Benchmark @OperationsPerInvocation(32)
+    public void burst32() { workload.burst(); }
+
+    @Benchmark @OperationsPerInvocation(1024)
+    public void burst1024() { workload.burst(); }
 
     @Benchmark public void rotating(Worker w) { workload.reject(w.cursor++ & 31); }
 

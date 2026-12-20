@@ -8,7 +8,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23152031'/%3E%3Cpath d='M6 22V10l10 12 10-12v12' stroke='%237ff6bd' fill='none' stroke-width='3'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="lab.css?v=5">
   <script defer src="lab.js?v=5"></script>
-  <script defer src="structures.js?v=5"></script>
+  <script defer src="structures.js?v=5b"></script>
 </head>
 <body>
   <a class="skip" href="#results">Перейти к результатам</a>
@@ -165,7 +165,7 @@
         <div class="trial-links">
           <a id="trial-story" href="?story=6&amp;step=2&amp;left=MY#structures">Два отказа по шагам ↓</a>
           <a href="https://github.com/IRus/currently-secret-bug/blob/7cffd7f9abb980fec8c4c17e35d82b7a4b667ebc/src/main/kotlin/StripedVertexMutex.kt">До ↗</a>
-          <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/main/kotlin/StripedVertexMutex.kt">После ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/13086de0ea18ba20c009eae9aebb761d50790198/src/main/kotlin/StripedVertexMutex.kt">После ↗</a>
           <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/StripedVertexProgressTest.kt">Проверки гонок ↗</a>
           <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/StripedRejectionLincheckTest.kt">Lincheck ↗</a>
           <a href="https://github.com/IRus/currently-secret-bug/tree/main/src/jmh/java/bench">Сценарии ↗</a>
@@ -174,10 +174,10 @@
       </section>
       <section id="padding" class="surface" aria-labelledby="pad-title">
         <div class="title-row">
-          <h3 id="pad-title">Striped · расстояние между слотами</h3>
+          <h3 id="pad-title">Striped · шаг слотов до сжатия</h3>
           <div class="trial-links"><span>CSV</span><a href="stride.csv" download>Скорость ↓</a><a href="stride_check.csv" download>Повтор ↓</a><a href="stride_layout.csv" download>Память ↓</a></div>
         </div>
-        <p class="explain">При захвате поток меняет один слот и проверяет всю таблицу. На M4 Max в кеш-линию помещаются 32 ссылки по 4 Б. При <code>STRIDE = 32</code> соседние слоты всегда в разных линиях.</p>
+        <p class="explain">В <a href="https://github.com/IRus/currently-secret-bug/blob/26f8d457621c2ad97412b2e683f20a66014a3367/src/main/kotlin/StripedVertexMutex.kt">текущем Striped</a> пустые блоки можно отсоединять. Здесь измерена предыдущая версия. На M4 Max в кеш-линию помещаются 32 ссылки по 4 Б. При <code>STRIDE = 32</code> соседние слоты всегда в разных линиях.</p>
         <div class="findings" id="pad-findings" role="group" aria-label="Как меняется пропускная способность Striped"></div>
         <div class="j-controls">
           <label>Сценарий<select id="pad-case"></select></label>
@@ -187,7 +187,7 @@
         <div id="pad-table"></div>
         <p id="pad-check" class="note" hidden></p>
         <div class="pad-key note"><span><i></i>Слот</span><span><i></i>Промежуток</span><span>Деление — 128 Б. Показан один блок с выровненным началом.</span></div>
-        <p id="pad-claim" class="explain" hidden>Если поток создал заявку, проиграл CAS и не нашёл другого места в блоке, <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/main/kotlin/StripedVertexMutex.kt#L162-L180">в следующем блоке он выделяет ещё 48 Б</a>.</p>
+        <p id="pad-claim" class="explain" hidden>Если поток создал заявку, проиграл CAS и не нашёл другого места в блоке, <a href="https://github.com/IRus/currently-secret-bug/blob/13086de0ea18ba20c009eae9aebb761d50790198/src/main/kotlin/StripedVertexMutex.kt#L162-L180">в следующем блоке он выделяет ещё 48 Б</a>.</p>
         <p id="pad-result" class="insight" aria-live="polite"></p>
         <details>
           <summary>Сводка по 21 сценарию</summary>
@@ -199,7 +199,7 @@
         <p class="note">Полоса — медиана средних по шести JVM, отрезок — их разброс. В каждой JVM три прогрева и пять замеров по 500 мс. Каждый вариант по разу занимал каждую позицию в порядке запуска.</p>
         <p class="note">«Блоки» — память на создание блоков таблицы до пробных захватов, включая массивы и заголовки. Размер блока измерен через ThreadMXBean, медиана пяти партий по 4096 блоков. «Б/оп» — аллокации во время замера.</p>
         <div class="trial-links">
-          <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/main/kotlin/StripedVertexMutex.kt#L46-L52">Блок ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/13086de0ea18ba20c009eae9aebb761d50790198/src/main/kotlin/StripedVertexMutex.kt#L46-L52">Блок ↗</a>
           <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/jmh/kotlin/bench/StrideWorkload.kt">Проверка таблицы ↗</a>
           <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/jmh/java/bench/StrideBenchmark.java">Сценарии ↗</a>
           <a href="https://github.com/IRus/currently-secret-bug/blob/main/scripts/BankBytes.java">Размер блока ↗</a>

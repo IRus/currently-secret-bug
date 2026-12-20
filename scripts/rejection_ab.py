@@ -1,7 +1,6 @@
 """Compare two revisions of Striped with MyMutex in the same JMH harness."""
 import argparse
 import csv
-from io import BytesIO
 from itertools import permutations, product
 import json
 from math import isclose, isfinite
@@ -9,7 +8,8 @@ from pathlib import Path
 from statistics import mean
 import subprocess
 import tempfile
-from zipfile import ZipFile
+
+from jmh_runtime import before_shrink, compile_mutex, harness
 
 baseline = "7cffd7f9abb980fec8c4c17e35d82b7a4b667ebc"
 build = Path("build/rejection")
@@ -33,19 +33,10 @@ cases.update({
 
 
 def runtime(directory):
-    gradle = ["sh", "gradlew", "--no-daemon", "--no-watch-fs",
-              "-Pkotlin.compiler.execution.strategy=in-process", "--console=plain", "-q"]
-    java, cp = subprocess.check_output([*gradle, "queueRuntime"], text=True).strip().splitlines()[-2:]
-    # Build the historical classes in isolation. Keep today's harness for both revisions.
-    archive = subprocess.check_output(["git", "archive", "--format=zip", baseline,
-                                       "build.gradle.kts", "settings.gradle.kts", "gradle.properties", "src/main"])
-    with ZipFile(BytesIO(archive)) as files:
-        files.extractall(directory)
-    subprocess.run([*gradle, "-p", directory, "classes"], check=True)
-    old = directory / "build/classes/kotlin/main"
-    if not (old / "StripedVertexMutex.class").is_file():
-        raise ValueError(f"No baseline in {old}")
-    return java, {"before": f"{old}:{cp}", "after": cp, "my": cp}
+    java, cp = harness()
+    before = compile_mutex(cp, directory / "before", baseline)
+    after = compile_mutex(cp, directory / "after", before_shrink)
+    return java, {"before": before, "after": after, "my": after}
 
 
 def measure(java, paths, resume):
