@@ -45,11 +45,21 @@ const cases = {
 const padCases={fresh:'Свободные ключи',drained32:'После пика 32',drained256:'После пика 256',drained1024:'После пика 1024',
   live32:'32 владельца',live256:'256 владельцев',live1024:'1024 владельца',rotating:'32 ключа · только отказы',mixed:'32 ключа · отказ через раз'};
 const padLevels=['1','2','4','8','16'];
+const bankSteps={
+  middle:['Середина','Освободили ключи 9–16. Блок 1 теперь ведёт к блоку 3. Ключ 17 остался на месте.'],
+  spare:['Запас','Освободили ключ 17. Блок 1 полон, поэтому пустой блок 3 остаётся в запасе.'],
+  reuse:['Новый try','Ключ 18 занял место ключа 17. Выделять блок не пришлось.'],
+  keep:['6 мест','Освободили ключи 18 и 1–6. В блоке 1 ещё два владельца, поэтому запас остаётся.'],
+  tail:['7 мест','Освободили ключ 7. В блоке 1 свободны семь мест, и запасной блок отсоединяется.']
+};
+const trimUnits={ops_sec:'Скорость',bytes_op:'Аллокации'};
 const defaults = {profile:'MASKS',duration:'c100',n:'1024',metric:'ops_sec',focus:'STRIPED',scale:'linear',
+  bank:'middle',trimThreads:'1',trimUnit:'ops_sec',
   pad:'fresh',threads:'8',
   map:'best',rival:'STRIPED',base:'MY',test:'compatible-8',jmetric:'score',jf:'STRIPED',jb:'MY',workers:'1',unit:'ns_op',
   story:'0',step:'3',left:'GRAPH',right:'STRIPED'};
 const allowed = {profile:Object.keys(profiles),duration:Object.keys(durations),n:levels.map(String),metric:Object.keys(metrics),
+  bank:Object.keys(bankSteps),trimThreads:['1','8','16'],trimUnit:Object.keys(trimUnits),
   pad:Object.keys(padCases),threads:padLevels,
   focus:ids,scale:['linear','log'],map:['best','ratio'],rival:ids,base:ids,test:Object.keys(cases),jmetric:['score','alloc'],jf:ids,jb:ids,
   workers:['1','8'],unit:['ns_op','bytes_op'],story:['0','1','2','3','4','5','6'],step:Array.from({length:9},(_,i)=>String(i)),left:ids,right:ids};
@@ -463,14 +473,23 @@ function initJmh(text){
   };
   renderJ();
 }
-function forkMeans(rows,metric){
+function forkMeans(rows,metric,count=6){
   const runs=group(rows,r=>r.round);
-  if(runs.size!==6)throw Error('Missing JMH fork');
-  return Array.from({length:6},(_,i)=>{
+  if(runs.size!==count)throw Error('Missing JMH fork');
+  return Array.from({length:count},(_,i)=>{
     const run=runs.get(String(i+1));
     if(run?.length!==5||new Set(run.map(r=>r.iteration)).size!==5)throw Error('Missing JMH iteration');
     return run.reduce((sum,r)=>sum+Number(r[metric]),0)/run.length;
   });
+}
+function trialBars(data,format){
+  const max=Math.max(.01,...data.map(r=>r.hi));
+  const scale=x=>x<.01?0:100*x/max;
+  return data.map(({v,lo,hi})=>{
+    const range=format(lo)+' — '+format(hi);
+    return `<td title="${range}"><span>${format(v)}</span>
+      <div class="trial-bar" aria-hidden="true" style="--v:${scale(v)}%;--lo:${scale(lo)}%;--hi:${scale(hi)}%"></div></td>`;
+  }).join('');
 }
 function initRejections(text) {
   const scenarios={
@@ -501,15 +520,9 @@ function initRejections(text) {
     for(const [name,title] of Object.entries(scenarios)){
       if(!series.has(name+'-'+state.workers+'-before'))continue;
       const data=['before','after','my'].map(variant=>sample(name,variant));
-      const max=Math.max(.01,...data.map(r=>r.hi));
-      const scale=x=>x<.01?0:100*x/max;
-      const cells=data.map(({v,lo,hi})=>{
-        const range=fmt(lo,metric)+' — '+fmt(hi,metric);
-        return `<td title="${range}"><span>${fmt(v,metric)}</span>
-          <div class="trial-bar" aria-hidden="true" style="--v:${scale(v)}%;--lo:${scale(lo)}%;--hi:${scale(hi)}%"></div></td>`;
-      });
+      const cells=trialBars(data,x=>fmt(x,metric));
       const nameInRow=name==='foreign'&&state.workers==='8'?'Отказ · владелец в ячейке 0':title;
-      rows.push(`<tr><th scope="row">${nameInRow}</th>${cells.join('')}</tr>`);
+      rows.push(`<tr><th scope="row">${nameInRow}</th>${cells}</tr>`);
     }
     $('trial-table').innerHTML=table([metric==='time'?'↓ нс/оп':'↓ Б/оп','До','После','MyMutex'],rows);
     $('trial-explain').textContent=state.workers==='8'
@@ -519,6 +532,81 @@ function initRejections(text) {
   }
   segments('trial-threads',{'1':'1 поток','8':'8 потоков'},'workers',render);
   segments('trial-unit',{ns_op:'Время',bytes_op:'Аллокации'},'unit',render);
+  render();
+}
+function initBanks(frames){
+  const steps=Object.keys(bankSteps);
+  if(frames.length!==steps.length+1)throw Error('Missing bank snapshot');
+  function render(){
+    const i=steps.indexOf(state.bank);
+    const before=frames[i],after=frames[i+1];
+    const bases=before.map(b=>b.base);
+    function lane(title,banks){
+      const last=banks.at(-1).base;
+      const cells=bases.map(base=>{
+        const bank=banks.find(b=>b.base===base);
+        if(!bank)return `<div aria-hidden="true" class="${base<last?'bank-bridge':'bank-gap'}"></div>`;
+        const keys=bank.keys.map(k=>`<i class="${k?'taken':''}">${k||'·'}</i>`).join('');
+        const live=bank.keys.filter(Boolean);
+        const label=live.length?'Ключи '+live.join(', '):'Пустой блок';
+        return `<div class="bank ${base<last?'linked':''}"><span>Блок ${base/8+1}</span>
+          <div class="bank-slots" role="img" aria-label="${label}">${keys}</div></div>`;
+      });
+      return `<div class="bank-lane"><b>${title}</b>${cells.join('')}</div>`;
+    }
+    mark('bank-steps',state.bank);
+    $('bank-chain').style.setProperty('--banks',bases.length);
+    $('bank-chain').innerHTML=lane('До',before)+lane('После',after);
+    $('bank-caption').textContent=bankSteps[state.bank][1];
+    save();
+  }
+  segments('bank-steps',Object.fromEntries(steps.map(key=>[key,bankSteps[key][0]])),'bank',render);
+  render();
+}
+function initShrink([text,layout,threshold,frames]){
+  initBanks(frames);
+  const cases={fresh:'Без пика',drained32:'После пика 32',drained256:'После пика 256',drained1024:'После пика 1024',
+    last1024:'Остался последний из 1024',live8:'8 владельцев',live32:'32 владельца',live1024:'1024 владельца',
+    rotating:padCases.rotating,mixed:padCases.mixed,burst32:'Повторные пики по 32',burst1024:'Повторные пики по 1024'};
+  const records=group(csv(text),r=>[r.scenario,r.threads,r.variant].join('-'));
+  const sizes=group(csv(layout),r=>r.variant);
+  const bytes=id=>stats(sizes.get(id).map(r=>r.allocated_bytes/r.banks)).v;
+  const sample=(name,id,metric)=>stats(forkMeans(records.get([name,state.trimThreads,id].join('-')),metric));
+  const trials=group(csv(threshold),r=>r.threads+'-'+r.variant);
+  const threads=[9,12,16];
+  const thresholdRows=[2,4,6,7].map(n=>{
+    const cells=threads.map(t=>{
+      const rows=trials.get(t+'-T'+n);
+      const value=metric=>stats(forkMeans(rows,metric,4)).v;
+      return `<td>${number(value('bytes_op'),1)} Б/оп<small>${number(value('ops_sec')/1e6,2)} млн/с</small></td>`;
+    });
+    return `<tr><th scope="row">${n} из 8</th>${cells.join('')}</tr>`;
+  });
+  $('threshold-table').innerHTML=table(['Порог',...threads.map(t=>t+' потоков')],thresholdRows);
+  function render(){
+    const t=state.trimThreads,metric=state.trimUnit,rate=metric==='ops_sec';
+    mark('trim-threads',t);
+    mark('trim-unit',metric);
+    const rows=[];
+    for(const [name,title] of Object.entries(cases)){
+      if(name.startsWith('burst')&&t!=='1')continue;
+      const data=['32','TRIM','MY'].map(id=>sample(name,id,metric));
+      const cells=trialBars(data,x=>rate?number(x/1e6,x<1e6?3:2):fmt(x,'bytes_op',true));
+      const [old,now]=data;
+      const tone=overlap(old,now)?'':now.v>old.v?'up':'down';
+      const gain=rate?`<strong class="${tone}">${compare(now.v,old.v,true)}</strong>`:'';
+      rows.push(`<tr data-case="${name}"><th scope="row">${title} ${gain}</th>${cells}</tr>`);
+    }
+    $('trim-table').innerHTML=table([rate?'млн оп/с ↑':'Б/оп ↓','Без сжатия','Со сжатием','MyMutex'],rows);
+    const restored=sample('drained1024','TRIM','ops_sec').v/sample('fresh','TRIM','ops_sec').v;
+    const peakCost=id=>stats(forkMeans(records.get('burst1024-1-'+id),'bytes_op')).v;
+    const result=rate?`Скорость со сжатием — <strong>${number(100*restored,1)}%</strong> от той же версии без пика.`
+      :`При повторных пиках в одном потоке рост таблицы добавляет <strong>${number(peakCost('TRIM')-peakCost('32'),1)} Б/оп</strong>.`;
+    $('trim-impact').innerHTML=`После освобождения 1024 ключей вместо 128 блоков (${number(128*bytes('32')/1024,1)} КиБ) остаётся <strong>один (${number(bytes('TRIM'))} Б)</strong>. ${result}`;
+    save();
+  }
+  segments('trim-threads',{'1':'1 поток','8':'8 потоков','16':'16 потоков'},'trimThreads',render);
+  segments('trim-unit',trimUnits,'trimUnit',render);
   render();
 }
 function initSpacing([text,layoutData,checkData]) {
@@ -655,6 +743,8 @@ const ready=Promise.all([
   load('battle.csv?v=4').then(initQueue).catch(e=>{console.error(e);fail('Не удалось прочитать замеры очереди.')}),
   load('jmh.csv?v=3').then(initJmh).catch(e=>{console.error(e);fail('Не удалось прочитать результаты JMH.')}),
   load('rejection.csv?v=3').then(initRejections).catch(e=>{console.error(e);fail('Не удалось сравнить версии Striped.')}),
+  Promise.all([load('shrink.csv?v=1'),load('shrink_layout.csv?v=1'),load('shrink_threshold.csv?v=1'),load('shrink.json?v=1','json')])
+    .then(initShrink).catch(e=>{console.error(e);fail('Не удалось загрузить результаты сжатия.')}),
   Promise.all(['stride','stride_layout','stride_check'].map(name=>load(name+'.csv?v=1')))
     .then(initSpacing).catch(e=>{console.error(e);fail('Не удалось сравнить расстояния между слотами.')})
 ]);

@@ -78,6 +78,7 @@ if args.verify:
     verify_queue(queue)
     for experiment in ("rejection_ab", "stride_bench"):
         subprocess.run([sys.executable, f"scripts/{experiment}.py", "--verify"], check=True)
+    subprocess.run([sys.executable, "scripts/stride_bench.py", "--shrink", "--verify"], check=True)
     with jmh.open() as source:
         reader = csv.reader(source)
         require(next(reader) == columns, jmh)
