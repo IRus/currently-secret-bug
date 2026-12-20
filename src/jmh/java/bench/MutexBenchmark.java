@@ -24,6 +24,9 @@ public class MutexBenchmark {
 
     @Benchmark public void uncontended(Subject s) { s.workload.uncontended(); }
     @Benchmark public void rejected(Subject s) { s.workload.rejected(); }
+    // A compatible permanent owner takes this thread's preferred slot. Each retry sees a new blocker.
+    @Benchmark public void displaced(Subject s) { s.workload.displacedCycle(); }
+    @Benchmark public void occasional(Subject s) { s.workload.occasionalConflict(); }
     @Benchmark public void scan32(Subject s) { s.workload.scan32(); }
     @Benchmark public void standardUncontended() { standard.standardUncontended(); }
 

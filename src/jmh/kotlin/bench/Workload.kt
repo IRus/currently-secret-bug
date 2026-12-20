@@ -54,6 +54,21 @@ class Workload @JvmOverloads constructor(implementation: Implementation, tryOwne
     fun scan32() = compatibleAfterScan(32)
     fun compatibleAfterScan(key: Int) = checkNotNull(many.tryLockingBy(key)).release()
     fun conflictAfterScan() = check(many.tryLockingBy(0) == null)
+    fun rejectHeld(key: Int) = check(many.tryLockingBy(key) == null)
+    fun independent(key: Int) = checkNotNull(custom.tryLockingBy(key)).release()
+    fun acquireRejectRelease(key: Int) = custom.cycle(key)
+    fun displacedCycle() = busy.cycle(1)
+    fun occasionalConflict() {
+        displacedCycle()
+        checkNotNull(busy.tryLockingBy(2)).release()
+        checkNotNull(busy.tryLockingBy(3)).release()
+    }
+
+    private fun Mutex<Int>.cycle(key: Int) {
+        val lock = checkNotNull(tryLockingBy(key))
+        check(tryLockingBy(key) == null)
+        lock.release()
+    }
 
     fun standardUncontended() {
         check(standard.tryLock())
