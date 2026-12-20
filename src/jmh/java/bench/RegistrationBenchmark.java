@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 @Measurement(iterations = 5, time = 1)
 @Fork(value = 2, jvmArgsAppend = {"-Xms512m", "-Xmx512m"})
 public class RegistrationBenchmark {
-    @Param({"MY", "GRAPH", "LAZY"})
+    @Param({"MY", "GRAPH", "LAZY", "VERTEX", "HYBRID"})
     public Implementation implementation;
     private Workload workload;
 

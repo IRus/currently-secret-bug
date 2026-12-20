@@ -8,8 +8,12 @@ from pathlib import Path
 import subprocess
 from time import monotonic
 
+comparisons = {
+    "lazy": ["MY", "GRAPH", "LAZY"],
+    "hybrid": ["MY", "VERTEX", "LAZY", "HYBRID"],
+}
 parser = argparse.ArgumentParser()
-parser.add_argument("group", choices=["all", "cpu", "delay1", "delay10", "delay100", "paced", "lazy"], default="all", nargs="?")
+parser.add_argument("group", choices=["all", "cpu", "delay1", "delay10", "delay100", "paced", *comparisons], default="all", nargs="?")
 parser.add_argument("--out", type=Path, default=None)
 parser.add_argument("--rounds", type=int)
 parser.add_argument("--jobs", type=int, help="Override parallelism for delays")
@@ -17,7 +21,7 @@ parser.add_argument("--resume", action="store_true", help="Keep existing cell fi
 parser.add_argument("--verify", type=Path, help="Validate an aggregate CSV instead of running the benchmark")
 args = parser.parse_args()
 if args.out is None:
-    args.out = Path("build/queue-lazy" if args.group == "lazy" else "build/queue")
+    args.out = Path(f"build/queue-{args.group}" if args.group in comparisons else "build/queue")
 if any(value is not None and value < 1 for value in (args.jobs, args.rounds)):
     parser.error("--jobs and --rounds must be positive")
 
@@ -71,9 +75,8 @@ def matrix(delay, paced):
             yield r, profile, n, cpu, delay, impl
 
 
-def lazy_comparison():
+def comparison(implementations):
     # Keep the original two-way dataset reproducible. Rotate launch order for this experiment.
-    implementations = ["MY", "GRAPH", "LAZY"]
     for i in range(args.rounds or 3):
         for profile in ("KEYS", "MASKS", "HOT"):
             for cpu in (10_000, 100, 1_000, 100_000, 0):
@@ -84,8 +87,8 @@ def lazy_comparison():
 
 
 groups = []
-if args.group == "lazy":
-    groups.append((list(lazy_comparison()), 1))
+if args.group in comparisons:
+    groups.append((list(comparison(comparisons[args.group])), 1))
 for group, delay, jobs in [("delay100", 100, 12), ("delay10", 10, 4), ("delay1", 1, 1),
                            ("cpu", 0, 1), ("paced", 0, 1)]:
     if args.group not in ("all", group):
