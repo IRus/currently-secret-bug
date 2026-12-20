@@ -14,6 +14,8 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.jupiter.api.Timeout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -26,6 +28,35 @@ import kotlin.test.assertTrue
 @Timeout(30)
 class MutexTest {
     private val mutex = MyMutex<Int> { a, b -> a and b != 0 }
+
+    @Test
+    fun retryChecksNewRequestsAndSkipsTheKnownSuffix() = runBlocking {
+        for (newKey in listOf(2, 4)) {
+            val scanning = CountDownLatch(1)
+            val proceed = CountDownLatch(1)
+            val visits = AtomicInteger()
+            val racing = MyMutex<Int> { a, b ->
+                if (a == 2 && b == 1 && visits.incrementAndGet() == 1) {
+                    scanning.countDown()
+                    check(proceed.await(5, TimeUnit.SECONDS))
+                }
+                a == b
+            }
+            val first = assertNotNull(racing.tryLockingBy(1))
+            val contender = async(Dispatchers.Default) { racing.tryLockingBy(2) }
+            val newcomer = try {
+                assertTrue(scanning.await(5, TimeUnit.SECONDS))
+                assertNotNull(racing.tryLockingBy(newKey))
+            } finally {
+                proceed.countDown()
+            }
+            val result = contender.await()
+            if (newKey == 2) assertNull(result) else assertNotNull(result).release()
+            assertEquals(if (newKey == 2) 2 else 1, visits.get())
+            newcomer.release()
+            first.release()
+        }
+    }
 
     @Test
     fun oneReleaseCanGrantTwoDisjointRequests() = runBlocking {

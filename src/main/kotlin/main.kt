@@ -203,12 +203,16 @@ class MyMutex<Element>(
 
     override fun tryLockingBy(element: Element): Lock? {
         // Only a new head can introduce a conflict. Each head update creates a fresh link.
+        var checked: Node<Element>? = null
         return add(element) { start ->
-            var current = start.nodeOrNull()
-            while (current != null) {
+            val first = start.nodeOrNull()
+            var current = first
+            while (current != null && current !== checked) {
                 if (!current.finished.load() && symmetricRelation(element, current.element)) return null
                 current = current.loadNext().node.nodeOrNull()
             }
+            // Existing suffixes can only shrink. On CAS failure, check just the new prefix.
+            checked = first
         }
     }
 
