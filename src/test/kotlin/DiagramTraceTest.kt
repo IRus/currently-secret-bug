@@ -1,22 +1,11 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
-
 import kotlinx.coroutines.CoroutineStart.UNDISPATCHED
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import java.io.File
-import java.util.BitSet
-import java.util.IdentityHashMap
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** Serial operations with inline resumption. Inspect private fields only while both mutexes are idle. */
 class DiagramTraceTest {
-    private data class Key(val id: String, val mask: Int)
     internal data class Op(val name: String, val id: String, val mask: Int = 0)
     private fun take(id: String, mask: Int) = Op("try", id, mask)
     private fun waitFor(id: String, mask: Int) = Op("await", id, mask)
@@ -30,16 +19,15 @@ class DiagramTraceTest {
         listOf(take("A", 3), waitFor("B", 1), waitFor("C", 2), release("A"), take("D", 4), release("A")),
         listOf(a, b, waitFor("C", 3), release("B"), release("A")),
         listOf(a, take("B", 6), take("C", 8), waitFor("D", 3), waitFor("E", 4), release("B"), release("A")),
+        listOf(waitFor("A", 1), b, take("C", 4), waitFor("D", 3), release("A"),
+            take("E", 1), release("B"), release("D"), take("E", 1)),
     )
 
     private fun Any.field(name: String): Any? =
         javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this)
 
-    private fun BitSet.slots() = stream().toArray().joinToString(",", "[", "]")
-
-    // Verify the two fixed registration orders in benchmarks/queues.md independently of timing.
     @Test
-    fun queueReportMatchesBothImplementations() = runBlocking {
+    fun registrationChecksForOneAndEightKeys() = runBlocking {
         var checks = 0
         val relation = { a: Int, b: Int ->
             checks++
@@ -94,93 +82,6 @@ class DiagramTraceTest {
         trace(StripedVertexMutex(relation), expected = 32 * 32)
     }
 
-    private fun record(steps: List<Op>) = runBlocking {
-        val checks = mutableListOf<String>()
-        val predicate = { x: Key, y: Key ->
-            checks += "\"${x.id}${y.id}\""
-            x.mask and y.mask != 0
-        }
-        val list = MyMutex(predicate)
-        val graph = GraphMutex(predicate)
-        val held = mutableMapOf<Pair<Mutex<Key>, String>, Lock>()
-        val pending = mutableMapOf<Pair<Mutex<Key>, String>, Deferred<Lock>>()
-        val linkIds = IdentityHashMap<Any, Int>()
-
-        suspend fun run(mutex: Mutex<Key>, op: Op): String {
-            checks.clear()
-            val ticket = mutex to op.id
-            val key = Key(op.id, op.mask)
-            when (op.name) {
-                "try" -> mutex.tryLockingBy(key)?.let { held[ticket] = it }
-                "await" -> pending[ticket] = async(Dispatchers.Unconfined, start = UNDISPATCHED) {
-                    mutex.awaitLockBy(key)
-                }
-                "cancel" -> checkNotNull(pending.remove(ticket)).cancelAndJoin()
-                "release" -> held.getValue(ticket).release()
-            }
-            for ((id, job) in pending.filterValues { it.isCompleted }) {
-                held[id] = job.await()
-                pending.remove(id)
-            }
-            return checks.joinToString(",", "[", "]")
-        }
-
-        val result = steps.map { op ->
-            val listChecks = run(list, op)
-            val graphChecks = run(graph, op)
-            val links = mutableListOf<String>()
-            val order = generateSequence(list.head.load().node.nodeOrNull()) {
-                it.loadNext().node.nodeOrNull()
-            }.toList()
-            for (owner in order) {
-                var edge = owner.dependentHead.load().node.nodeOrNull()
-                while (edge != null) {
-                    val waiter = edge.actualDependent
-                    check((waiter.field("dependency") as AtomicReference<*>).get() === edge)
-                    val number = linkIds.getOrPut(edge) { linkIds.size + 1 }
-                    links += """["${owner.element.id}","${waiter.element.id}",$number]"""
-                    edge = edge.loadNext().node.nodeOrNull()
-                }
-            }
-
-            val requests = generateSequence(graph.field("newest")) { it.field("older") }.toList()
-            fun Any.id() = (field("element") as Key).id
-            assertEquals(order.map { it.element.id }, requests.map { it.id() })
-            val slots = requests.joinToString(",", "{", "}") { "\"${it.id()}\":${it.field("slot")}" }
-            val occupied = (graph.field("occupied") as BitSet).slots()
-            val deferred = requests.filter { it.field("blockers") === graph.field("deferred") }
-                .joinToString("") { it.id() }
-            val rows = (graph.field("rows") as List<*>).filterNotNull().joinToString(",", "{", "}") {
-                "\"${it.id()}\":${(it.field("blockers") as BitSet).slots()}"
-            }
-            for (request in requests) {
-                val id = request.id()
-                val waiting = request.field("blockers") != null
-                assertEquals(waiting, (list to id) in pending)
-                assertEquals(waiting, (graph to id) in pending)
-            }
-            """{"op":["${op.name}","${op.id}",${op.mask}],"slots":$slots,"links":$links,"occupied":$occupied,"rows":$rows,"deferred":"$deferred","myChecks":$listChecks,"graphChecks":$graphChecks}"""
-        }
-        check(pending.isEmpty())
-        held.values.forEach(Lock::release)
-        result.joinToString(",\n", "[\n", "\n]")
-    }
-
     @Test
-    fun pageMatchesBothImplementations() {
-        val frames = scenarios.joinToString(",\n", "[\n", "\n]", transform = ::record)
-        val html = File("docs/operations.html").readText()
-        val embedded = html.substringAfter("""<script type="application/json" id="frames">""")
-            .substringBefore("</script>").trim()
-        if (embedded != frames) {
-            File("build/diagram-frames.json").writeText(frames)
-            error("Replace the frames JSON in docs/operations.html with build/diagram-frames.json and rerun the test")
-        }
-    }
-
-    @Test
-    fun pageMatchesAllSixImplementations() = checkBattleTraces(scenarios + listOf(
-        listOf(waitFor("A", 1), b, take("C", 4), waitFor("D", 3), release("A"),
-            take("E", 1), release("B"), release("D"), take("E", 1))
-    ))
+    fun pageMatchesAllSixImplementations() = checkBattleTraces(scenarios)
 }

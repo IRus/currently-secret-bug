@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Шесть реализаций мьютекса для корутин Kotlin. Сравнение скорости, ожидания и аллокаций. Пошаговые схемы по снимкам JVM.">
+  <title>Какой мьютекс быстрее? · Mutex Lab</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23152031'/%3E%3Cpath d='M6 22V10l10 12 10-12v12' stroke='%237ff6bd' fill='none' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="lab.css">
+  <script defer src="lab.js"></script>
+  <script defer src="structures.js"></script>
+</head>
+<body>
+  <a class="skip" href="#results">Перейти к результатам</a>
+  <header id="top">
+    <div class="wrap mast">
+      <a class="brand" href="#top">
+        <svg width="37" height="32" viewBox="0 0 37 32" aria-hidden="true">
+          <path d="M3 25V7L18.5 25 34 7v18" stroke="currentColor" stroke-width="3" fill="none"/>
+          <path d="M10 26V15M27 26V15" stroke="#99a9c1" stroke-width="2"/>
+          <g fill="#80f1b3"><circle cx="3" cy="7" r="3"/><circle cx="18.5" cy="25" r="3.5"/><circle cx="34" cy="7" r="3"/></g>
+        </svg>Mutex Lab
+      </a>
+      <nav aria-label="Разделы">
+        <a href="#results">Очередь</a><a href="#map">Карта нагрузок</a><a href="#jmh">JMH</a><a href="#structures">Схемы</a><a href="#guide">Алгоритмы</a><a href="#method">Методика</a>
+      </nav>
+      <a class="repo" href="https://github.com/IRus/currently-secret-bug/tree/main">GitHub ↗</a>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="intro">
+      <div>
+        <div class="kicker"><i></i> Kotlin / JVM <span>·</span> Apple M4 Max</div>
+        <h1>Какой мьютекс быстрее?</h1>
+        <p>Шесть реализаций одного API. Запрос ждёт всех более ранних конфликтов, включая ожидающих.</p>
+      </div>
+      <button id="share" type="button" class="outline" aria-label="Скопировать ссылку с выбором нагрузки">
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 6.5l2-2a4 4 0 0 1 5.7 5.7l-2 2M12 13.5l-2 2a4 4 0 0 1-5.7-5.7l2-2M7 13l6-6"/></svg>
+        <span aria-live="polite">Скопировать ссылку</span>
+      </button>
+    </div>
+    <noscript>Для интерактивных графиков и схем нужен JavaScript. Исходные данные доступны <a href="battle.csv">в CSV</a>.</noscript>
+    <p id="error" role="alert" hidden></p>
+    <section id="results" aria-label="Очередь корутин">
+      <div class="surface bench">
+        <div class="config">
+          <div><h2 class="label" id="profile-label">Ресурсы</h2><div class="seg" id="profile" role="group" aria-labelledby="profile-label"></div></div>
+          <div><label class="label" for="duration">Работа под блокировкой</label><select id="duration"></select></div>
+          <div><h2 class="label" id="levels-label">Корутин</h2><div class="seg" id="levels" role="group" aria-labelledby="levels-label"></div></div>
+        </div>
+        <div class="metric-row">
+          <div id="metrics" role="group" aria-label="Метрика очереди"></div>
+          <a class="download" href="battle.csv" download>CSV ↓</a>
+        </div>
+        <div class="plots">
+          <div class="plot">
+            <div class="title-row"><h2 id="rank-title">Результаты</h2><span class="direction" id="direction"></span></div>
+            <div class="sub" id="q-desc"></div>
+            <div id="rank" class="rank"></div>
+            <div class="note whisker"><span aria-hidden="true"></span>Полоса — медиана. Отрезок — разброс запусков.</div>
+          </div>
+          <div class="plot line-panel">
+            <div class="title-row"><h2>При росте конкуренции</h2><label class="toggle"><input id="log" type="checkbox">Лог. шкала</label></div>
+            <div class="sub" id="scale-desc"></div>
+            <div id="lines"></div>
+            <div class="line-base"><label>Сравнить с <select id="baseline"></select></label><span class="note">Корутин → результат</span></div>
+            <div class="note" id="scale-note"></div>
+          </div>
+        </div>
+        <div class="insight" id="insight" role="status">Загружаем измерения…</div>
+        <details id="numbers">
+          <summary>Все метрики и отдельные прогоны</summary>
+          <div class="detail-body">
+            <div class="table-wrap" id="q-table"></div>
+            <p class="note" id="sample-count"></p>
+          </div>
+        </details>
+      </div>
+    </section>
+    <section class="surface comparison" id="profiles">
+      <div class="title-row"><h2>Три профиля на одной шкале</h2><span class="note" id="profiles-metric"></span></div>
+      <div id="cross"></div>
+      <p class="note" id="cross-help"></p>
+      <details class="explain-cross">
+        <summary>Почему Graph замедляется на восьми ключах?</summary>
+        <div class="detail-body">
+          <div class="mini">
+            <h3>Вызовы предиката у 1024-го запроса</h3>
+            <div class="counter"><span>Graph · 8 ключей</span><i style="--pct:100%;--c:#c55b1a"></i><b>1 031</b></div>
+            <div class="counter"><span>Lazy · 8 ключей</span><i style="--pct:1.55%;--c:#007e67"></i><b>16</b></div>
+            <div class="counter"><span>Graph · 1 ресурс</span><i style="--pct:0.194%;--c:#c55b1a"></i><b>2</b></div>
+            <div class="counter"><span>Lazy · 1 ресурс</span><i style="--pct:0.194%;--c:#007e67"></i><b>2</b></div>
+          </div>
+          <div class="explain">
+            <p>Без освобождений на одном ресурсе обе попытки, <code>try</code> и <code>await</code>, упираются в соседа.</p>
+            <p>При чередовании восьми ключей <code>try</code> останавливается на восьмой проверке. В <code>await</code> Lazy повторяет этот путь. Graph обходит всех 1023 предшественников. К первому освобождению накопится 1016 строк битов.</p>
+            <p>При массовом пробуждении биты экономят работу. В тесте с 32 ожидающими и 32 совместимыми предшественниками Graph делает 32 проверки при освобождении, Lazy — 1024.</p>
+            <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/DiagramTraceTest.kt#L29-L83">Оба теста ↗</a>
+          </div>
+        </div>
+      </details>
+    </section>
+    <section class="block" id="map">
+      <div class="block-head"><div><div class="kicker">01 / Обзор</div><h2>Карта нагрузок</h2></div>
+        <div class="input-pair">
+          <label>Профиль<select id="map-profile"></select></label>
+          <label>Показатель<select id="map-metric"></select></label>
+        </div>
+      </div>
+      <div class="surface map-in">
+        <div class="map-mode"><div class="seg" role="group" aria-label="Вид карты" id="map-mode"></div><div id="rival-ctl" hidden>
+          <label>Сравнить <select id="rival"></select></label>
+          <label>с <select id="reference" aria-label="Базовый алгоритм на карте"></select></label></div></div>
+        <p id="map-help" class="explain"></p>
+        <div id="heat" class="heat"></div>
+        <p id="heat-note" class="note"></p>
+        <div id="map-summary"></div>
+      </div>
+    </section>
+    <section class="block" id="jmh">
+      <div class="block-head"><div><div class="kicker">02 / JMH</div><h2>Стоимость операций</h2></div>
+        <a class="download" href="jmh.csv" download>Итерации JMH · CSV ↓</a>
+      </div>
+      <div class="surface">
+        <div class="findings" id="findings" role="group" aria-label="Сценарии с разными лидерами"></div>
+        <div class="j-controls">
+          <label>Сценарий<select id="j-case"></select></label>
+          <div id="j-mode" class="seg" role="group" aria-label="Метрика JMH"></div>
+        </div>
+        <div class="plots">
+          <div class="plot">
+            <div class="title-row"><h3 id="j-title"></h3><span class="direction" id="j-direction"></span></div>
+            <div class="rank" id="j-rank"></div>
+            <p class="note whisker"><span aria-hidden="true"></span>Среднее и доверительный интервал JMH 99,9%</p>
+          </div>
+          <div class="plot j-text"><h3 id="j-label"></h3><p id="j-info"></p><div id="j-compare"></div><p id="j-limit" class="note"></p></div>
+        </div>
+        <details open class="summary-matrix">
+          <summary>Все 14 сценариев JMH</summary>
+          <div class="detail-body">
+            <p class="note" id="j-key"></p>
+            <div class="table-wrap" id="j-grid"></div>
+          </div>
+        </details>
+        <details><summary>Числа, погрешность и аллокации</summary><div id="j-table" class="detail-body table-wrap"></div></details>
+      </div>
+    </section>
+    <section id="structures" class="block">
+      <div class="block-head"><div><div class="kicker">03 / Снимки JVM</div><h2>Одна очередь, шесть структур</h2></div>
+        <a href="traces.json" download>39 шагов · JSON ↓</a>
+      </div>
+      <p class="lead">Число в скобках — маска ресурсов. Конфликт возникает при <code>(a and b) != 0</code>. Стрелки показывают сохранённые зависимости.</p>
+      <div class="surface walkthrough">
+        <div class="story-top">
+          <label>Сценарий<select id="story"></select></label>
+          <div class="buttons">
+            <button type="button" class="outline" id="share-step" aria-live="polite">Ссылка на шаг</button>
+            <button type="button" id="back" class="outline" aria-label="Предыдущий шаг">←</button>
+            <button type="button" id="play" class="solid">▶ Пуск</button>
+            <button type="button" id="next" class="outline" aria-label="Следующий шаг">→</button>
+          </div>
+        </div>
+        <div role="group" aria-label="Шаг операции" id="steps"></div>
+        <div class="event" aria-live="polite" id="event"></div>
+        <div class="legend"><span class="own">Владеет</span><span class="pending">Ждёт</span><span>A → B означает «A ждёт B»</span><span>· Свободно</span><span>× Выбыло</span><span>Проверки пар · ✓ совместимы, × конфликтуют</span></div>
+        <div class="duo">
+          <article><label class="pick"><span>Слева</span><select id="left"></select></label><div id="view-left"></div></article>
+          <article><label class="pick"><span>Справа</span><select id="right"></select></label><div id="view-right"></div></article>
+        </div>
+        <details><summary>Что означают граф, биты и ячейки</summary>
+          <div class="detail-body explain">
+            <p>В <code>occupied</code> единица означает занятый слот. В <code>D.blockers</code> под тем же индексом она означает, что D ждёт его владельца. Освобождение обнуляет столбец. Пустая строка разрешает вход. Пунктир показывает зависимость без готовой строки.</p>
+            <p>У Graph видны первые пять битов растущего BitSet. У Vertex, Hybrid и Striped на странице восемь позиций. В тесте Striped перебирает ячейки с нулевой.</p>
+            <p>Кадры сняты после операций с немедленным возобновлением корутин. Параллельные CAS между кадрами не видны.</p>
+          </div>
+        </details>
+      </div>
+    </section>
+    <section id="guide" class="block">
+      <div class="block-head"><div><div class="kicker">04 / Реализации</div><h2>Где алгоритмы тратят время</h2></div></div>
+      <div class="cards" id="cards"></div>
+    </section>
+    <section class="block" id="method">
+      <div class="block-head"><div><div class="kicker">05 / Методика</div><h2>Как читать результаты</h2></div></div>
+      <div class="method">
+        <div><h3>1 296 запусков очереди</h3><p>Три JVM для CPU, две для delay. После первого входа каждой корутины ещё 500 мс прогрева. Замер длится минимум секунду и охватывает не менее max(512, 2 × N) входов. Медиана двух значений — полусумма.</p></div>
+        <div><h3>Границы замера</h3><p>Скорость считаем по завершённым освобождениям. p50 и p99 включают диспетчеризацию до возврата Lock. ThreadMXBean учитывает выделения всех живых потоков JVM, включая таймеры.</p></div>
+        <div><h3>672 итерации JMH 1.37</h3><p>Две JVM по 512 МиБ. В каждой два прогрева и четыре замера по 500 мс. Аллокации измеряет профайлер GC. В сценариях с 128 ожидающими учтены создание и пробуждение корутин.</p></div>
+        <div><h3>macOS ARM64 · GraalVM 17.0.9</h3><p>Kotlin 2.5.0, kotlinx.coroutines 1.11.0. CPU и delay(1) запускались по очереди, delay(10) — до четырёх JVM, delay(100) — до двенадцати. Фоновая нагрузка не изолировалась.</p></div>
+      </div>
+      <details class="reproduce surface"><summary>Как повторить замеры</summary>
+        <div class="detail-body">
+          <pre><code>sh gradlew test jmhClasses
+python3 scripts/queue_matrix.py battle
+sh scripts/battle_jmh.sh
+python3 scripts/battle_results.py
+python3 scripts/battle_results.py --verify</code></pre>
+          <p class="note">Последняя команда проверяет опубликованные CSV без повторного запуска бенчмарков.</p>
+        </div>
+      </details>
+      <details class="reproduce surface"><summary>Какие гонки исправлены в MyMutex</summary>
+        <div class="detail-body explain">
+          <p>При занятом ресурсе 1 одновременные попытки взять 3 и 2 могли обе получить отказ. Теперь <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/main/kotlin/main.kt#L183-L217">публикация узла</a> идёт после проверки. Ключ 2 остаётся доступен.</p>
+          <p>При отмене во время регистрации или смены зависимости владелец мог удерживать ссылку на отменённую корутину. Теперь <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/main/kotlin/main.kt#L274-L313">ссылку забирает ровно один поток</a>.</p>
+          <p><a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/MutexLincheckTest.kt">Отказы ↗</a> · <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/CancellationLincheckTest.kt">Отмена ↗</a></p>
+        </div>
+      </details>
+      <div id="sources"></div>
+    </section>
+  </main>
+  <footer><div class="wrap"><b>Mutex Lab</b><a href="#top">Наверх ↑</a></div></footer>
+</body>
+</html>
