@@ -8,6 +8,7 @@ import kotlin.test.Test
 /** Removing an interior waiter races with its parent transferring the whole sibling list. */
 class LazySiblingLincheckTest : SiblingScenarios(::LazyGraphMutex)
 class LazyVertexSiblingLincheckTest : SiblingScenarios(::LazyVertexGraphMutex)
+class StripedVertexSiblingLincheckTest : SiblingScenarios(::StripedVertexMutex)
 
 abstract class SiblingScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
     private val mutex = create { a, b -> a and b != 0 }
@@ -39,6 +40,7 @@ abstract class SiblingScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
         val clean = when (mutex) {
             is LazyGraphMutex -> mutex.holdsOnly(probe)
             is LazyVertexGraphMutex -> mutex.holdsOnly(probe)
+            is StripedVertexMutex -> mutex.holdsOnly(probe)
             else -> error("Unknown graph")
         }
         probe.release()

@@ -161,5 +161,6 @@ class LazyVertexProgressTest {
         }
         trace(VertexGraphMutex(relation), 1022)
         trace(LazyVertexGraphMutex(relation), 0)
+        trace(StripedVertexMutex(relation), 0)
     }
 }

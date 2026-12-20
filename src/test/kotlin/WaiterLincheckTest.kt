@@ -8,6 +8,7 @@ class GraphWaiterLincheckTest : WaiterScenarios(::GraphMutex)
 class LazyGraphWaiterLincheckTest : WaiterScenarios(::LazyGraphMutex)
 class VertexGraphWaiterLincheckTest : WaiterScenarios(::VertexGraphMutex)
 class LazyVertexGraphWaiterLincheckTest : WaiterScenarios(::LazyVertexGraphMutex)
+class StripedVertexGraphWaiterLincheckTest : WaiterScenarios(::StripedVertexMutex)
 
 abstract class WaiterScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
     private val mutex = create { a, b -> (a and b) != 0 }

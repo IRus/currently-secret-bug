@@ -6,6 +6,7 @@ class GraphMutexLincheckTest : MutexScenarios(::GraphMutex)
 class LazyGraphMutexLincheckTest : MutexScenarios(::LazyGraphMutex)
 class VertexGraphMutexLincheckTest : MutexScenarios(::VertexGraphMutex, checkProgress = true)
 class LazyVertexGraphMutexLincheckTest : MutexScenarios(::LazyVertexGraphMutex, checkProgress = true)
+class StripedVertexMutexLincheckTest : MutexScenarios(::StripedVertexMutex, checkProgress = true)
 
 abstract class MutexScenarios(
     create: ((Int, Int) -> Boolean) -> Mutex<Int>,

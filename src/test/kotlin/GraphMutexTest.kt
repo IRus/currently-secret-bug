@@ -162,3 +162,7 @@ class VertexGraphMutexTest : GraphMutexContractTest() {
 class LazyVertexGraphMutexTest : GraphMutexContractTest() {
     override fun <T> create(relation: (T, T) -> Boolean) = LazyVertexGraphMutex(relation)
 }
+
+class StripedVertexMutexTest : GraphMutexContractTest() {
+    override fun <T> create(relation: (T, T) -> Boolean) = StripedVertexMutex(relation)
+}
