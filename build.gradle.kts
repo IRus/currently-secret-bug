@@ -32,6 +32,7 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
     inputs.file("docs/operations.html")
+    inputs.file("docs/traces.json")
 }
 
 tasks.register<JavaExec>("jmh") {

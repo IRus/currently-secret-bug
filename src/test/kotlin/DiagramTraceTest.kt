@@ -17,7 +17,7 @@ import kotlin.test.assertEquals
 /** Serial operations with inline resumption. Inspect private fields only while both mutexes are idle. */
 class DiagramTraceTest {
     private data class Key(val id: String, val mask: Int)
-    private data class Op(val name: String, val id: String, val mask: Int = 0)
+    internal data class Op(val name: String, val id: String, val mask: Int = 0)
     private fun take(id: String, mask: Int) = Op("try", id, mask)
     private fun waitFor(id: String, mask: Int) = Op("await", id, mask)
     private fun release(id: String) = Op("release", id)
@@ -177,4 +177,10 @@ class DiagramTraceTest {
             error("Replace the frames JSON in docs/operations.html with build/diagram-frames.json and rerun the test")
         }
     }
+
+    @Test
+    fun pageMatchesAllSixImplementations() = checkBattleTraces(scenarios + listOf(
+        listOf(waitFor("A", 1), b, take("C", 4), waitFor("D", 3), release("A"),
+            take("E", 1), release("B"), release("D"), take("E", 1))
+    ))
 }
