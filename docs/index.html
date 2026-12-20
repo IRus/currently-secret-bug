@@ -6,9 +6,9 @@
   <meta name="description" content="Шесть реализаций мьютекса для корутин Kotlin. Сравнение скорости, ожидания и аллокаций. Пошаговые схемы по снимкам JVM.">
   <title>Какой мьютекс быстрее? · Mutex Lab</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23152031'/%3E%3Cpath d='M6 22V10l10 12 10-12v12' stroke='%237ff6bd' fill='none' stroke-width='3'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="lab.css?v=3">
-  <script defer src="lab.js?v=4"></script>
-  <script defer src="structures.js?v=3"></script>
+  <link rel="stylesheet" href="lab.css?v=5">
+  <script defer src="lab.js?v=5"></script>
+  <script defer src="structures.js?v=5"></script>
 </head>
 <body>
   <a class="skip" href="#results">Перейти к результатам</a>
@@ -119,7 +119,7 @@
     </section>
     <section class="block" id="jmh">
       <div class="block-head"><div><div class="kicker">02 / JMH</div><h2>Стоимость операций</h2></div>
-        <div class="trial-links"><a href="#rejection">Striped до и после ↓</a><a href="jmh.csv" download>CSV ↓</a></div>
+        <div class="trial-links"><a href="#rejection">Цена отказа ↓</a><a href="#padding">Расстояние между слотами ↓</a><a href="jmh.csv" download>CSV ↓</a></div>
       </div>
       <div class="surface">
         <div class="findings" id="findings" role="group" aria-label="Сценарии с разными лидерами"></div>
@@ -172,6 +172,40 @@
           <a href="https://github.com/IRus/currently-secret-bug/blob/main/scripts/rejection_ab.py">Скрипт ↗</a>
         </div>
       </section>
+      <section id="padding" class="surface" aria-labelledby="pad-title">
+        <div class="title-row">
+          <h3 id="pad-title">Striped · расстояние между слотами</h3>
+          <div class="trial-links"><span>CSV</span><a href="stride.csv" download>Скорость ↓</a><a href="stride_check.csv" download>Повтор ↓</a><a href="stride_layout.csv" download>Память ↓</a></div>
+        </div>
+        <p class="explain">При захвате поток меняет один слот и проверяет всю таблицу. На M4 Max в кеш-линию помещаются 32 ссылки по 4 Б. При <code>STRIDE = 32</code> соседние слоты всегда в разных линиях.</p>
+        <div class="findings" id="pad-findings" role="group" aria-label="Как меняется пропускная способность Striped"></div>
+        <div class="j-controls">
+          <label>Сценарий<select id="pad-case"></select></label>
+          <div><span class="label" id="pad-workers">Потоки</span><div class="seg" id="pad-threads" role="group" aria-labelledby="pad-workers"></div></div>
+        </div>
+        <p class="explain" id="pad-mode"></p>
+        <div id="pad-table"></div>
+        <p id="pad-check" class="note" hidden></p>
+        <div class="pad-key note"><span><i></i>Слот</span><span><i></i>Промежуток</span><span>Деление — 128 Б. Показан один блок с выровненным началом.</span></div>
+        <p id="pad-claim" class="explain" hidden>Если поток создал заявку, проиграл CAS и не нашёл другого места в блоке, <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/main/kotlin/StripedVertexMutex.kt#L162-L180">в следующем блоке он выделяет ещё 48 Б</a>.</p>
+        <p id="pad-result" class="insight" aria-live="polite"></p>
+        <details>
+          <summary>Сводка по 21 сценарию</summary>
+          <div class="detail-body">
+            <p class="note">Отношение пропускной способности к шагу 32. Звёздочка означает, что диапазоны JVM пересекаются. Выберите строку для сравнения абсолютных значений.</p>
+            <div class="table-wrap" id="pad-grid"></div>
+          </div>
+        </details>
+        <p class="note">Полоса — медиана средних по шести JVM, отрезок — их разброс. В каждой JVM три прогрева и пять замеров по 500 мс. Каждый вариант по разу занимал каждую позицию в порядке запуска.</p>
+        <p class="note">«Блоки» — память на создание блоков таблицы до пробных захватов, включая массивы и заголовки. Размер блока измерен через ThreadMXBean, медиана пяти партий по 4096 блоков. «Б/оп» — аллокации во время замера.</p>
+        <div class="trial-links">
+          <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/main/kotlin/StripedVertexMutex.kt#L46-L52">Блок ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/jmh/kotlin/bench/StrideWorkload.kt">Проверка таблицы ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/jmh/java/bench/StrideBenchmark.java">Сценарии ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/main/scripts/BankBytes.java">Размер блока ↗</a>
+          <a href="https://github.com/IRus/currently-secret-bug/blob/main/scripts/stride_bench.py">Скрипт ↗</a>
+        </div>
+      </section>
     </section>
     <section id="structures" class="block">
       <div class="block-head"><div><div class="kicker">03 / Снимки JVM</div><h2>Одна очередь, шесть структур</h2></div>
@@ -214,7 +248,7 @@
       <div class="method">
         <div><h3>1 296 запусков очереди</h3><p>На режим три JVM для CPU, две для delay. После первого входа каждой корутины ещё 500 мс прогрева. Замер длится минимум секунду и охватывает не менее max(512, 2 × N) входов. Медиана двух значений — полусумма.</p></div>
         <div><h3>Границы замера</h3><p>На Dispatchers.Default считаем завершённые освобождения за секунду. p50 и p99 включают диспетчеризацию до возврата Lock. ThreadMXBean учитывает выделения всех живых потоков JVM, включая таймеры.</p></div>
-        <div><h3>672 итерации JMH 1.37</h3><p>На сценарий и алгоритм две JVM по 512 МиБ. В каждой два прогрева и четыре замера по 500 мс. Аллокации измеряет профайлер GC. В сценариях с 128 ожидающими учтены создание и пробуждение корутин.</p></div>
+        <div><h3>JMH 1.37 · шесть алгоритмов</h3><p>672 итерации. На сценарий и алгоритм две JVM по 512 МиБ. В каждой два прогрева и четыре замера по 500 мс. Аллокации измеряет профайлер GC. В сценариях с 128 ожидающими учтены создание и пробуждение корутин.</p></div>
         <div><h3>macOS ARM64 · GraalVM 17.0.9</h3><p>Kotlin 2.5.0, kotlinx.coroutines 1.11.0. CPU и delay(1) запускались по очереди, delay(10) — до четырёх JVM, delay(100) — до двенадцати. Фоновая нагрузка не изолировалась.</p></div>
       </div>
       <details class="reproduce surface"><summary>Как повторить замеры</summary>
@@ -224,6 +258,7 @@ python3 scripts/queue_matrix.py battle
 sh scripts/battle_jmh.sh
 python3 scripts/battle_results.py
 python3 scripts/rejection_ab.py
+python3 scripts/stride_bench.py
 python3 scripts/battle_results.py --verify</code></pre>
           <p class="note">Последняя команда проверяет опубликованные CSV без повторного запуска бенчмарков.</p>
         </div>

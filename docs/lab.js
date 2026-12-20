@@ -42,10 +42,15 @@ const cases = {
   distinct: ['7 корутин · разные ключи','У каждой корутины свой независимый ключ. Семь корутин выполняют по 512 инкрементов на Dispatchers.Default.'],
   masks: ['7 корутин · маски','Семь корутин используют пересекающиеся маски 1…7. У каждой по 512 инкрементов на Dispatchers.Default.']
 };
+const padCases={fresh:'Свободные ключи',drained32:'После пика 32',drained256:'После пика 256',drained1024:'После пика 1024',
+  live32:'32 владельца',live256:'256 владельцев',live1024:'1024 владельца',rotating:'32 ключа · только отказы',mixed:'32 ключа · отказ через раз'};
+const padLevels=['1','2','4','8','16'];
 const defaults = {profile:'MASKS',duration:'c100',n:'1024',metric:'ops_sec',focus:'STRIPED',scale:'linear',
+  pad:'fresh',threads:'8',
   map:'best',rival:'STRIPED',base:'MY',test:'compatible-8',jmetric:'score',jf:'STRIPED',jb:'MY',workers:'1',unit:'ns_op',
   story:'0',step:'3',left:'GRAPH',right:'STRIPED'};
 const allowed = {profile:Object.keys(profiles),duration:Object.keys(durations),n:levels.map(String),metric:Object.keys(metrics),
+  pad:Object.keys(padCases),threads:padLevels,
   focus:ids,scale:['linear','log'],map:['best','ratio'],rival:ids,base:ids,test:Object.keys(cases),jmetric:['score','alloc'],jf:ids,jb:ids,
   workers:['1','8'],unit:['ns_op','bytes_op'],story:['0','1','2','3','4','5','6'],step:Array.from({length:9},(_,i)=>String(i)),left:ids,right:ids};
 const label=id=>algorithms[id].label;
@@ -458,6 +463,15 @@ function initJmh(text){
   };
   renderJ();
 }
+function forkMeans(rows,metric){
+  const runs=group(rows,r=>r.round);
+  if(runs.size!==6)throw Error('Missing JMH fork');
+  return Array.from({length:6},(_,i)=>{
+    const run=runs.get(String(i+1));
+    if(run?.length!==5||new Set(run.map(r=>r.iteration)).size!==5)throw Error('Missing JMH iteration');
+    return run.reduce((sum,r)=>sum+Number(r[metric]),0)/run.length;
+  });
+}
 function initRejections(text) {
   const scenarios={
     local:'Отказ · свой поток',
@@ -477,12 +491,7 @@ function initRejections(text) {
   };
   const series=group(csv(text),r=>r.scenario+'-'+r.threads+'-'+r.variant);
   function sample(name,variant){
-    const runs=group(series.get(name+'-'+state.workers+'-'+variant),r=>r.round);
-    if(runs.size!==6)throw Error('Missing JMH fork');
-    return stats([...runs.values()].map(run=>{
-      if(run.length!==5)throw Error('Missing JMH iteration');
-      return run.reduce((sum,r)=>sum+Number(r[state.unit]),0)/run.length;
-    }));
+    return stats(forkMeans(series.get(name+'-'+state.workers+'-'+variant),state.unit));
   }
   function render(){
     mark('trial-threads',state.workers);
@@ -512,6 +521,130 @@ function initRejections(text) {
   segments('trial-unit',{ns_op:'Время',bytes_op:'Аллокации'},'unit',render);
   render();
 }
+function initSpacing([text,layoutData,checkData]) {
+  const steps=['1','4','8','16','32','MY'];
+  const sizes=group(csv(layoutData),r=>r.stride);
+  const perBlock=new Map(steps.slice(0,-1).map(id=>{
+    const records=sizes.get(id);
+    if(records?.length!==5||records.some(r=>+r.array_length!==8*id))throw Error('Missing bank measurements');
+    return [id,stats(records.map(r=>+r.allocated_bytes/+r.banks)).v];
+  }));
+  const levelsFor=name=>name==='fresh'?padLevels:['1','8'];
+  const index=data=>group(csv(data),r=>[r.scenario,r.threads,r.variant].join('-'));
+  const records=index(text),checks=index(checkData);
+  const series=new Map();
+  for(const name in padCases)for(const t of levelsFor(name)){
+    const key=name+'-'+t;
+    series.set(key,steps.map(id=>{
+      const rows=records.get(key+'-'+id);
+      const repeat=checks.get(key+'-'+id);
+      const runs=forkMeans(rows,'ops_sec');
+      const check=repeat?stats(forkMeans(repeat,'ops_sec')).v:null;
+      return {id,runs,check,...stats(runs),bytes:stats(forkMeans(rows,'bytes_op')).v};
+    }));
+  }
+  function layout(step){
+    const slots=Array.from({length:8},(_,i)=>`<rect x="${i*step}" width="1" height="16"/>`).join('');
+    return `<svg viewBox="0 0 256 16" preserveAspectRatio="none" aria-hidden="true">
+      <rect width="${step*8}" height="16" fill="var(--ice)"/><g fill="var(--violet)">${slots}</g>
+      <path d="M32 0v16M64 0v16M96 0v16M128 0v16M160 0v16M192 0v16M224 0v16" stroke="#adb7c9" stroke-width=".6"/>
+      </svg>`;
+  }
+  const memory=bytes=>bytes>=2048?number(bytes/1024,2)+' КиБ':number(bytes)+' Б';
+  const speed=(key,id)=>series.get(key).find(r=>r.id===id).v;
+  const findings=[
+    ['fresh','8','Свободные ключи','Шаг 32 вместо 1',speed('fresh-8','32')/speed('fresh-8','1')],
+    ['live1024','8','1024 владельца','Шаг 8 вместо 32',speed('live1024-8','8')/speed('live1024-8','32')],
+    ['drained1024','1','После пика 1024','Шаг 32 · к скорости без пика',speed('drained1024-1','32')/speed('fresh-1','32')]
+  ];
+  $('pad-findings').innerHTML=findings.map(([name,t,title,info,ratio])=>
+    `<button type="button" data-pad="${name}" data-t="${t}"><span>${title} · ${t==='1'?'1 поток':'8 потоков'}</span>
+      <b>${ratio>=1?'+':'−'}${number(Math.abs(ratio-1)*100,1)}%</b>${info}</button>`).join('');
+  const rows=[];
+  for(const [key,data] of series){
+    const [name,t]=key.split('-');
+    const base=data.find(r=>r.id==='32');
+    const cells=data.map(r=>{
+      if(r===base)return `<td><b>${compact(r.v)}</b></td>`;
+      const muted=overlap(r,base);
+      const cls=muted?'':r.v>base.v?'up':'down';
+      return `<td class="${cls}">${compare(r.v,base.v,true)}${muted?'*':''}</td>`;
+    });
+    rows.push(`<tr data-pad="${name}" data-t="${t}"><th scope="row"><button type="button">${padCases[name]} · ${t}</button></th>${cells.join('')}</tr>`);
+  }
+  $('pad-grid').innerHTML=table(['Сценарий · потоки',...steps.slice(0,-2).map(s=>'Шаг '+s),'Шаг 32 · оп/с','MyMutex'],rows);
+  $('pad-findings').onclick=$('pad-grid').onclick=e=>{
+    const row=e.target.closest('[data-pad]');
+    if(!row)return;
+    state.pad=row.dataset.pad;
+    state.threads=row.dataset.t;
+    render();
+    if(row.tagName==='TR'){
+      jump('padding');
+      $('pad-case').focus({preventScroll:true});
+    }
+  };
+  function render(){
+    const name=state.pad;
+    const levels=levelsFor(name);
+    if(!levels.includes(state.threads))state.threads=+state.threads<=2?'1':'8';
+    const t=state.threads;
+    $('pad-case').value=name;
+    for(const b of $('pad-threads').children)b.hidden=!levels.includes(b.dataset.value);
+    mark('pad-threads',t);
+    for(const b of $('pad-findings').children)b.setAttribute('aria-pressed',String(b.dataset.pad===name&&b.dataset.t===t));
+    for(const row of $('pad-grid').querySelectorAll('tr[data-pad]')){
+      row.classList.toggle('focus-row',row.dataset.pad===name&&row.dataset.t===t);
+    }
+    const drained=name.startsWith('drained');
+    const peak=Number(name.match(/\d+/)?.[0]??(name==='fresh'?0:32));
+    const blocks=Math.max(1,peak/8);
+    const keys=peak+' '+(peak===256?'ключей':'ключа');
+    const setup=drained?`Все ${keys} освободили, в таблице осталось ${blocks} ${blocks===4?'блока':'блоков'}. `
+      :peak?`На время замера заняли ${keys}. `:'';
+    const action=name==='rotating'?'Потоки перебирают занятые ключи по кругу. Операция — один отказ.'
+      :name==='mixed'?'Потоки чередуют отказ и захват своего ключа с освобождением. Считаем их отдельно.'
+      :'У каждого потока свой ключ. Захват и освобождение считаем одной операцией.';
+    $('pad-mode').textContent=setup+action;
+    $('pad-claim').hidden=t!=='16';
+    const data=series.get(name+'-'+t);
+    const base=data.find(r=>r.id==='32');
+    const top=Math.max(...data.slice(0,-1).map(r=>Math.max(r.hi,r.check||0)));
+    const reference=data.at(-1);
+    const max=reference.lo>2*top?top:Math.max(top,reference.hi);
+    const cells=data.map(r=>{
+      const my=r.id==='MY';
+      const legend=my?'MyMutex':`${r.id}<small>${+r.id*4} Б</small>`;
+      const range=compact(r.lo)+' – '+compact(r.hi)+' оп/с';
+      const dot=r.check?`<i class="pad-point" style="left:${100*r.check/max}%"></i>`:'';
+      const bar=r.hi>max?'<span class="pad-out">Выше шкалы</span>':
+        `<span class="r-track" aria-hidden="true"><span class="r-bar" style="width:${100*r.v/max}%"></span>
+          <span class="interval" style="left:${100*r.lo/max}%;width:${100*(r.hi-r.lo)/max}%"></span>${dot}</span>`;
+      return `<tr data-step="${r.id}" style="--c:${my?algorithms.MY.color:r===base?algorithms.STRIPED.color:'#5382c4'}">
+        <th scope="row">${legend}</th><td class="pad-layout">${my?'Связный список':layout(+r.id)}</td>
+        <td title="${my?'':blocks+' × '+number(perBlock.get(r.id))+' Б'}">${my?'—':memory(perBlock.get(r.id)*blocks)}</td>
+        <td class="pad-rate" title="${range}"><div>${bar}<b>${compact(r.v)}</b></div></td>
+        <td>${r===base?'База':compare(r.v,base.v,true)}</td><td>${fmt(r.bytes,'bytes_op',true)}</td></tr>`;
+    });
+    $('pad-table').innerHTML=table(['STRIDE','Слоты в блоке','Блоки','Оп/с ↑','К шагу 32','Б/оп'],cells);
+    const repeat=data.filter(r=>r.check).map(r=>`шаг ${r.id} — ${compact(r.check)}`);
+    $('pad-check').hidden=!repeat.length;
+    $('pad-check').textContent=repeat.length?'Повтор во всех шести порядках запуска · '+repeat.join(' · ')+' оп/с':'';
+    const report=drained?['1','32','MY'].map(id=>{
+      const fresh=series.get('fresh-'+t).find(r=>r.id===id);
+      const now=data.find(r=>r.id===id);
+      return `${id==='MY'?'MyMutex':'шаг '+id} <strong>${number(100*now.v/fresh.v,1)}%</strong>`;
+    }):data.slice(0,4).map(r=>{
+      const wins=r.runs.filter((speed,i)=>speed>base.runs[i]).length;
+      return `шаг ${r.id} <strong>${wins}/6</strong>`;
+    });
+    $('pad-result').innerHTML=(drained?'Доля от скорости нового мьютекса · ':'Быстрее шага 32 в парных запусках · ')+report.join(' · ');
+    save();
+  }
+  select('pad-case',padCases,'pad',render);
+  segments('pad-threads',Object.fromEntries(padLevels.map(i=>[i,i])),'threads',render);
+  render();
+}
 $('sources').innerHTML=[
   ['src/main/kotlin/main.kt#L22-L48','API'],['src/test/kotlin/LincheckRunner.kt','Lincheck Stress и Model Checking'],
   ['src/jmh/kotlin/bench/QueueBench.kt','Очередь'],['src/jmh/kotlin/bench/Workload.kt','Нагрузки JMH'],
@@ -521,7 +654,9 @@ $('sources').innerHTML=[
 const ready=Promise.all([
   load('battle.csv?v=4').then(initQueue).catch(e=>{console.error(e);fail('Не удалось прочитать замеры очереди.')}),
   load('jmh.csv?v=3').then(initJmh).catch(e=>{console.error(e);fail('Не удалось прочитать результаты JMH.')}),
-  load('rejection.csv?v=3').then(initRejections).catch(e=>{console.error(e);fail('Не удалось сравнить версии Striped.')})
+  load('rejection.csv?v=3').then(initRejections).catch(e=>{console.error(e);fail('Не удалось сравнить версии Striped.')}),
+  Promise.all(['stride','stride_layout','stride_check'].map(name=>load(name+'.csv?v=1')))
+    .then(initSpacing).catch(e=>{console.error(e);fail('Не удалось сравнить расстояния между слотами.')})
 ]);
 
 function renderGrid(alloc){

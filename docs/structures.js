@@ -29,7 +29,7 @@ const guide = {
   STRIPED: [
     'Для try выделена таблица, для await — очередь с прямыми подписками.',
     'Потоки занимают разные ячейки. Повторный отказ возможен без записи в таблицу.',
-    'Первый конфликт может потребовать заявки. Таблица сохраняет пиковую ёмкость.'
+    'Если конфликт обнаружен после публикации, 48 Б уже выделены. <a href="?pad=drained1024&amp;threads=1#padding">После пика таблица не сжимается.</a>'
   ]
 };
 function source(id){
@@ -43,7 +43,7 @@ $('cards').innerHTML=ids.map(id=>{
     <h3>${a.name}</h3>
     <p>${overview}</p>
     <p class="point">${plus}</p>
-    <p class="point limit">${minus}</p>
+    <p class="point limit"><span>${minus}</span></p>
     <button class="show" type="button" data-id="${id}">На схеме ↑</button>
   </article>`;
 }).join('');
