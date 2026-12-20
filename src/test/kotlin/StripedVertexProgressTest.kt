@@ -219,6 +219,24 @@ class StripedVertexProgressTest {
     }
 
     @Test
+    fun replacingADisplacedBlockerDoesNotForceAnotherClaim() = runBlocking {
+        val gate = Gate(6, 2)
+        val graph = gate.graph
+        val first = assertNotNull(graph.tryLockingBy(1))
+        val previous = assertNotNull(graph.tryLockingBy(2))
+        assertNull(graph.tryLockingBy(2))
+        previous.release()
+        val replacement = assertNotNull(graph.tryLockingBy(2))
+        val rejected = onStripe(stripe) { graph.tryLockingBy(6) }
+        gate.whilePaused {
+            first.release()
+            assertTrue(graph.holdsOnly(replacement))
+        }
+        assertNull(rejected.get(5, TimeUnit.SECONDS))
+        replacement.release()
+    }
+
+    @Test
     fun tentativeClaimInPreviouslyBlockingSlotCannotReject() = runBlocking {
         val gate = Gate(3, 1)
         val graph = gate.graph

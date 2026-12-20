@@ -357,7 +357,8 @@ class StripedVertexMutex<E>(private val symmetricRelation: (E, E) -> Boolean) : 
     private fun remove(v: Vertex<E>) {
         val old = v.markRemoved()
         if (v.bank != null) {
-            if (probe === v) probe = null
+            // A replacement may occupy the same prefix. Forget the key but still probe that prefix.
+            if (probe === v) probe = ScanOccupied()
             v.bank.clear(v.slot, v)
         } else if (v.page.slots.compareAndSet(v.index, v, Retired) &&
             v.page.retired.incrementAndGet() == PAGE_SIZE) {
