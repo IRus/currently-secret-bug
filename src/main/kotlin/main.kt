@@ -57,7 +57,6 @@ class MyMutex<Element>(
     private val symmetricRelation: (Element, Element) -> Boolean,
 ) : Mutex<Element> {
     internal val head = AtomicReference(ForwardLink(GeneralNode.of(this)))
-    internal val tail = AtomicReference(BackwardLink(GeneralNode.of(this)))
     
     companion object {
         @IgnorableReturnValue
@@ -84,10 +83,11 @@ class MyMutex<Element>(
         }
         
         private fun <Element> Pathfinder<Element>.run() {
+            val target = targetNode.nodeOrNull()
             while (true) {
-                val targetBackwardLink = targetNode.loadPrev()
+                val targetBackwardLink = target?.loadPrev()
                 val primaryForwardLink = primaryNode.loadNext()
-                if (!targetNode.isAlive()) return
+                if (target != null && !target.loadNext().isAlive) return
                 if (!primaryForwardLink.isAlive) {
                     if (secondaryNode != null) {
                         secondaryNode!!.checkEqualityAndSetNext(
@@ -100,7 +100,7 @@ class MyMutex<Element>(
                         }
                         continue
                     }
-                    primaryNode = primaryNode.loadPrev().node
+                    primaryNode = primaryNode.nodeOrNull()!!.loadPrev().node
                     continue
                 }
                 if (primaryForwardLink.node neq targetNode) {
@@ -108,9 +108,10 @@ class MyMutex<Element>(
                     primaryNode = primaryForwardLink.node
                     continue
                 }
+                if (target == null) return // The end sentinel needs no predecessor.
                 if (
-                    targetBackwardLink.node eq primaryNode
-                    || targetNode.compareAndSetPrev(targetBackwardLink, BackwardLink(primaryNode))
+                    targetBackwardLink!!.node eq primaryNode
+                    || target.compareAndSetPrev(targetBackwardLink, BackwardLink(primaryNode))
                 ) {
                     if (primaryNode.loadNext().let { !it.isAlive || it.node neq targetNode }) continue
                     else return
@@ -142,10 +143,11 @@ class MyMutex<Element>(
         }
         
         private fun <Element> DependencePathfinder<Element>.run() {
+            val target = targetNode.nodeOrNull()
             while (true) {
-                val targetBackwardLink = targetNode.loadPrev()
+                val targetBackwardLink = target?.loadPrev()
                 val primaryForwardLink = primaryNode.loadNext()
-                if (!targetNode.isAlive()) return
+                if (target != null && !target.loadNext().isAlive) return
                 if (!primaryForwardLink.isAlive) {
                     if (secondaryNode != null) {
                         secondaryNode!!.checkEqualityAndSetNext(
@@ -158,7 +160,7 @@ class MyMutex<Element>(
                         }
                         continue
                     }
-                    primaryNode = primaryNode.loadPrev().node
+                    primaryNode = primaryNode.nodeOrNull()!!.loadPrev().node
                     continue
                 }
                 if (primaryForwardLink.node neq targetNode) {
@@ -166,9 +168,10 @@ class MyMutex<Element>(
                     primaryNode = primaryForwardLink.node
                     continue
                 }
+                if (target == null) return // The end sentinel needs no predecessor.
                 if (
-                    targetBackwardLink.node eq primaryNode
-                    || targetNode.compareAndSetPrev(targetBackwardLink, DependenceBackwardLink(primaryNode))
+                    targetBackwardLink!!.node eq primaryNode
+                    || target.compareAndSetPrev(targetBackwardLink, DependenceBackwardLink(primaryNode))
                 ) {
                     if (primaryNode.loadNext().let { !it.isAlive || it.node neq targetNode }) continue
                     else return
@@ -215,13 +218,12 @@ class MyMutex<Element>(
     }
 
     internal class Node<Element>(
-        var continuation: CancellableContinuation<Lock>?,
+        private var continuation: CancellableContinuation<Lock>?,
         val element: Element,
-        val symmetricRelation: (Element, Element) -> Boolean,
+        private val symmetricRelation: (Element, Element) -> Boolean,
     ) : Lock {
         internal val finished = AtomicBoolean(false)
         internal val dependentHead = AtomicReference(DependenceForwardLink(DependenceGeneralNode.of(this)))
-        internal val dependentTail = AtomicReference(DependenceBackwardLink(DependenceGeneralNode.of(this)))
         private val dependency = AtomicReference<DependenceNode<Element>?>(null)
         
         private val prev = AtomicReference<BackwardLink<Element>?>(null)
@@ -318,33 +320,6 @@ class MyMutex<Element>(
         
         fun nodeOrNull(): Node<Element>? = value as? Node<Element>
         
-        fun loadPrev(): BackwardLink<Element> = when (val value = value) {
-            is Node<*> -> {
-                value as Node<Element>
-                value.loadPrev()
-            }
-            is MyMutex<*> -> {
-                value as MyMutex<Element>
-                value.tail.load()
-            }
-            else -> error("Unexpected general node: $value")
-        }
-        
-        fun compareAndSetPrev(
-            expectedValue: BackwardLink<Element>,
-            newValue: BackwardLink<Element>,
-        ) = when (val value = value) {
-            is Node<*> -> {
-                value as Node<Element>
-                value.compareAndSetPrev(expectedValue, newValue)
-            }
-            is MyMutex<*> -> {
-                value as MyMutex<Element>
-                value.tail.compareAndSet(expectedValue, newValue)
-            }
-            else -> error("Unexpected general node: $value")
-        }
-        
         fun loadNext(): ForwardLink<Element> = when (val value = value) {
             is Node<*> -> {
                 value as Node<Element>
@@ -371,8 +346,6 @@ class MyMutex<Element>(
             }
             else -> error("Unexpected general node: $value")
         }
-        
-        fun isAlive(): Boolean = nodeOrNull()?.loadNext()?.isAlive ?: true
         
         infix fun eq(other: GeneralNode<Element>) = this.value === other.value
         infix fun neq(other: GeneralNode<Element>) = this.value !== other.value
@@ -436,33 +409,6 @@ class MyMutex<Element>(
         
         fun nodeOrNull(): DependenceNode<Element>? = value as? DependenceNode<Element>
         
-        fun loadPrev(): DependenceBackwardLink<Element> = when (val value = value) {
-            is DependenceNode<*> -> {
-                value as DependenceNode<Element>
-                value.loadPrev()
-            }
-            is Node<*> -> {
-                value as Node<Element>
-                value.dependentTail.load()
-            }
-            else -> error("Unexpected general node: $value")
-        }
-        
-        fun compareAndSetPrev(
-            expectedValue: DependenceBackwardLink<Element>,
-            newValue: DependenceBackwardLink<Element>,
-        ) = when (val value = value) {
-            is DependenceNode<*> -> {
-                value as DependenceNode<Element>
-                value.compareAndSetPrev(expectedValue, newValue)
-            }
-            is Node<*> -> {
-                value as Node<Element>
-                value.dependentTail.compareAndSet(expectedValue, newValue)
-            }
-            else -> error("Unexpected general node: $value")
-        }
-        
         fun loadNext(): DependenceForwardLink<Element> = when (val value = value) {
             is DependenceNode<*> -> {
                 value as DependenceNode<Element>
@@ -490,8 +436,6 @@ class MyMutex<Element>(
             else -> error("Unexpected general node: $value")
         }
         
-        fun isAlive(): Boolean = nodeOrNull()?.loadNext()?.isAlive ?: true
-        
         infix fun eq(other: DependenceGeneralNode<Element>) = this.value === other.value
         infix fun neq(other: DependenceGeneralNode<Element>) = this.value !== other.value
     }
@@ -510,7 +454,6 @@ class MyMutex<Element>(
         var primaryNode: DependenceGeneralNode<Element>,
         var secondaryNode: DependenceGeneralNode<Element>? = null,
     )
-    
 }
 
 
