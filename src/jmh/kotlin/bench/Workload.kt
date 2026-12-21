@@ -1,5 +1,7 @@
 package bench
 
+import LinkedRequestMutex
+import SegmentRequestMutex
 import GraphMutex
 import LazyGraphMutex
 import LazyVertexGraphMutex
@@ -18,7 +20,7 @@ import kotlinx.coroutines.withTimeout
 import withLockFor
 
 enum class Implementation {
-    MY, GRAPH, LAZY, VERTEX, HYBRID, STRIPED;
+    MY, GRAPH, LAZY, VERTEX, HYBRID, STRIPED, LINKED, SEGMENT;
 
     fun create(relation: (Int, Int) -> Boolean): Mutex<Int> = when (this) {
         MY -> MyMutex(relation)
@@ -27,6 +29,8 @@ enum class Implementation {
         VERTEX -> VertexGraphMutex(relation)
         HYBRID -> LazyVertexGraphMutex(relation)
         STRIPED -> StripedVertexMutex(relation)
+        LINKED -> LinkedRequestMutex(relation)
+        SEGMENT -> SegmentRequestMutex(relation)
     }
 }
 
@@ -47,6 +51,10 @@ class Workload @JvmOverloads constructor(implementation: Implementation, tryOwne
         val keys = if (implementation == Implementation.VERTEX) 31 downTo 0 else 0..31
         if (tryOwners) for (key in keys) checkNotNull(tryLockingBy(key))
         else runBlocking { for (key in keys) awaitLockBy(key) }
+    }
+
+    fun drainPeak() {
+        List(1024) { checkNotNull(custom.tryLockingBy(it)) }.asReversed().forEach { it.release() }
     }
 
     fun uncontended() = checkNotNull(custom.tryLockingBy(0)).release()

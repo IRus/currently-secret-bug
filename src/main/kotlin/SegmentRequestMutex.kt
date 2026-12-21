@@ -5,12 +5,12 @@ class SegmentRequestMutex<E>(private val conflicts: (E, E) -> Boolean) : Mutex<E
     private companion object { const val SIZE = 32 }
     private sealed interface Slot<out E>
     private object Retired : Slot<Nothing>
-    private val tail = AtomicReference(Internals.Page<Slot<E>>(0, null, SIZE))
+    private val tail = AtomicReference(CoroutineInternals.Page<Slot<E>>(0, null, SIZE))
 
     private class Node<E>(
         private val graph: SegmentRequestMutex<E>,
         override val element: E,
-        val page: Internals.Page<Slot<E>>,
+        val page: CoroutineInternals.Page<Slot<E>>,
         val index: Int,
         initial: Phase<E>,
     ) : Slot<E>, Request<E> {
@@ -26,7 +26,7 @@ class SegmentRequestMutex<E>(private val conflicts: (E, E) -> Boolean) : Mutex<E
     }
 
     private fun conflict(
-        key: E, start: Internals.Page<Slot<E>>, end: Int, checked: Long = -1, checkedEnd: Int = 0,
+        key: E, start: CoroutineInternals.Page<Slot<E>>, end: Int, checked: Long = -1, checkedEnd: Int = 0,
     ): Request<E>? {
         var page = start
         var limit = end

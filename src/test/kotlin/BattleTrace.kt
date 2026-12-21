@@ -1,4 +1,4 @@
-@file:OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+@file:OptIn(kotlinx.coroutines.InternalCoroutinesApi::class, kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
 
 import kotlinx.coroutines.CoroutineStart.UNDISPATCHED
 import kotlinx.coroutines.Deferred
@@ -89,7 +89,7 @@ private fun List<Any?>.cells() = joinToString("") {
     when (it?.javaClass?.simpleName) {
         null -> "."
         "Retired" -> "-"
-        "Vertex" -> it.id()
+        "Vertex", "Node" -> it.id()
         else -> error("Unknown slot")
     }
 }
@@ -98,6 +98,36 @@ private fun snapshot(mutex: Mutex<TraceKey>): Fields {
     val edges = mutableListOf<String>() // child -> parent
     val fields = linkedMapOf<String, Any>("edges" to edges)
     when (mutex) {
+        is LinkedRequestMutex, is SegmentRequestMutex -> {
+            val nodes = if (mutex is LinkedRequestMutex) {
+                val head = mutex.field("head") as kotlinx.coroutines.internal.LockFreeLinkedListHead
+                val list = mutableListOf<Request<*>>()
+                var cur = head.nextNode
+                while (cur !== head) {
+                    list.add(cur as Request<*>)
+                    cur = cur.nextNode
+                }
+                fields["chain"] = list.joinToString("") { it.id() }
+                list
+            } else {
+                val page = checkNotNull(mutex.ref("tail"))
+                val slots = page.array("slots")
+                check(slots.length() == 32 && (mutex as SegmentRequestMutex).segmentCount() == 1)
+                val cells = List(slots.length()) { slots.get(it) }
+                fields["segment"] = cells.cells()
+                fields["start"] = page.field("retired") as Int
+                fields["end"] = page.field("published") as Int
+                cells.filterIsInstance<Request<*>>()
+            }
+            for (owner in nodes) {
+                var link = owner.children
+                while (link != null) {
+                    check(link.edge === link.child.phase && link.edge.owner === owner)
+                    edges += link.child.id() + owner.id()
+                    link = link.next
+                }
+            }
+        }
         is MyMutex -> {
             val nodes = generateSequence(mutex.head.load().node.nodeOrNull()) {
                 it.loadNext().node.nodeOrNull()
@@ -224,6 +254,7 @@ private fun capture(steps: List<DiagramTraceTest.Op>) = runBlocking {
         "MY" to MyMutex(relation), "GRAPH" to GraphMutex(relation),
         "LAZY" to LazyGraphMutex(relation), "VERTEX" to VertexGraphMutex(relation),
         "HYBRID" to LazyVertexGraphMutex(relation), "STRIPED" to striped,
+        "LINKED" to LinkedRequestMutex(relation), "SEGMENT" to SegmentRequestMutex(relation),
     )
     val held = mutableMapOf<Pair<String, String>, Lock>()
     val pending = mutableMapOf<Pair<String, String>, Deferred<Lock>>()

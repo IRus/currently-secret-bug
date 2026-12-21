@@ -30,6 +30,16 @@ const guide = {
     'Для try выделена таблица, для await — очередь с прямыми подписками.',
     'Потоки занимают разные ячейки. Повторный отказ возможен без записи в таблицу.',
     'Если конфликт обнаружен после публикации, 48 Б уже выделены. <a href="#shrink">После сжатия</a> новый пик потребует заново выделить блоки.'
+  ],
+  LINKED: [
+    'Узел запроса входит в кольцо LockFreeLinkedListHead. Поиск идёт от хвоста к голове до первого конфликта.',
+    'Отмена исключает узел из списка. Оставшиеся запросы обходят только живых соседей после очистки.',
+    'Конкуренты добавляют узлы в один хвост. Если хвост изменился, проверку приходится продолжить.'
+  ],
+  SEGMENT: [
+    'Двусвязный список сегментов kotlinx.coroutines хранит по 32 ссылки. Новый запрос занимает первую нетронутую ячейку хвоста.',
+    'Поиск идёт назад по массиву. Полностью выбывший сегмент можно отцепить после продвижения хвоста.',
+    'Освобождённая ячейка не используется повторно. Один долгий запрос удерживает целый сегмент.'
   ]
 };
 function source(id){
@@ -122,6 +132,11 @@ function memory(frame,id) {
   const chip=k=>`<span class="cell ${cls(k)}${k===data.probe?' cached':''}">${k==='.'?'·':k==='-'?'×':k}</span>`;
   const chain=data.chain?`<div class="chain"><code>${id==='MY'?'head':'newest'} → </code>${[...data.chain].map(chip).join('<span class="arrow">⇄</span>')}</div>`:'';
   let content=chain;
+  if(id==='LINKED'){
+    const ring=['<code>head</code>',...[...data.chain].map(chip),'<code>head</code>'];
+    content='<div class="chain">'+ring.join('<span class="arrow">⇄</span>')+'</div>'+
+      '<p class="code-note">head.prev → '+(data.chain.at(-1)||'head')+'</p>';
+  }
   const row=(name,cells)=>`<div class="memrow"><code>${name}</code>${cells}</div>`;
   const indices=n=>row('индекс',Array.from({length:n},(_,i)=>`<span class="idx">${i}</span>`).join(''));
   if(id==='GRAPH'){
@@ -133,6 +148,11 @@ function memory(frame,id) {
       ${Object.entries(data.rows).map(([v,nums])=>row(v+'.blockers',bits(nums))).join('')}</div>`;
     if(data.deferred)content+=`<p class="code-note">deferred = ${[...data.deferred].join(', ')} · строка отложена</p>`;
     else if(!Object.keys(data.rows).length)content+='<p class="code-note">Готовых строк blockers нет</p>';
+  }
+  if(data.segment){
+    const rows=[0,8,16,24].map(i=>row(i+'–'+(i+7),[...data.segment.slice(i,i+8)].map(chip).join('')));
+    content+='<div class="memgrid">'+rows.join('')+'</div>'+
+      `<p class="code-note">retired = ${data.start} · published = ${data.end} · × выбыл</p>`;
   }
   if(data.page) {
     const request=frame.op[1];
@@ -151,7 +171,7 @@ function memory(frame,id) {
     const tickets=Object.entries(data.tickets).map(([k,n])=>k+' #'+n).join(', ');
     content+=`<p class="code-note">observed = ${data.observed||'∅'} · билеты ${tickets||'∅'}</p>`;
   }
-  if(['MY','LAZY','HYBRID','STRIPED'].includes(id)){
+  if(['MY','LAZY','HYBRID','STRIPED','LINKED','SEGMENT'].includes(id)){
     const field=id==='MY'?'dependentHead':id==='LAZY'?'firstWaiter':'children';
     const parents=[...new Set(data.edges.map(e=>e[1]))];
     content+=`<p class="code-note">${parents.length?parents.map(parent=>parent+'.'+field+' → '+data.edges.filter(e=>e[1]===parent).map(e=>e[0]).join(' → ')).join('<br>'):field+' = ∅'}</p>`;
@@ -165,6 +185,16 @@ function explain(frame,id,prev) {
   const removed=before.filter(e=>!data.edges.includes(e));
   const edge=e=>e[0]+' → '+e[1];
   const changed=[];
+  if(id==='LINKED'){
+    const old=prev?.LINKED.chain||'';
+    for(const key of old)if(!data.chain.includes(key))changed.push('Узел '+key+' исключён из кольца');
+    for(const key of data.chain)if(!old.includes(key))changed.push('Узел '+key+' добавлен перед head');
+  }
+  if(id==='SEGMENT'){
+    [...data.segment].forEach((key,i)=>{
+      if(key!=='.'&&key!==prev?.SEGMENT.segment[i])changed.push('slots['+i+'] ← '+(key==='-'?'Retired':key));
+    });
+  }
   if(removed.length)changed.push('− '+removed.map(edge).join(', '));
   if(added.length)changed.push('+ '+added.map(edge).join(', '));
   if(id==='GRAPH'){
@@ -232,6 +262,14 @@ function showStep() {
 }
 function initStories(data) {
   snapshots=data;
+  $('primitive-story').onclick=e=>{
+    if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+    e.preventDefault();
+    stopPlay();
+    Object.assign(state,{story:'1',step:'4',left:'LINKED',right:'SEGMENT'});
+    showStep();
+    jump('structures');
+  };
   $('trial-story').onclick=e=>{
     if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
     e.preventDefault();
@@ -268,7 +306,7 @@ function initStories(data) {
   };
   switchView('left');
 }
-Promise.all([ready,load('traces.json?v=3','json').then(initStories)]).then(()=>{
+Promise.all([ready,load('traces.json?v=4','json').then(initStories)]).then(()=>{
   const hash=location.hash.slice(1);
   if(hash && $(hash)) $(hash).scrollIntoView();
 }).catch(e=>{console.error(e);fail('Не удалось показать шаги алгоритмов.')});

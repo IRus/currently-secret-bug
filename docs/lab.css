@@ -138,11 +138,11 @@ table .dot {margin-right:8px}
 #j-compare strong {display:block;font-size:24px;letter-spacing:-.04em;margin-bottom:5px}
 .lead {max-width:890px;margin-bottom:20px}
 .method,.cards {display:grid;gap:18px}
-.cards {grid-template-columns:repeat(3,minmax(0,1fr))}
+.cards {grid-template-columns:repeat(4,minmax(0,1fr))}
 .cards article {padding:23px;display:flex;flex-direction:column;gap:14px}
 .card-top {gap:10px}
 .card-key {display:flex;align-items:center;gap:8px;letter-spacing:.045em}
-.cards h3 {font-size:20px;letter-spacing:-.035em;line-height:1.2;overflow-wrap:anywhere}
+.cards h3 {font-size:clamp(17px,1.55vw,20px);letter-spacing:-.035em;line-height:1.2;overflow-wrap:anywhere}
 .cards p,.method p {font-size:15px;line-height:1.55;color:var(--text)}
 .cards .point {display:flex;align-items:flex-start;gap:10px;font-size:14px}
 .point:before {content:"+";background:#def5eb;color:var(--mint);font:600 16px/20px var(--mono);height:20px;flex:none;width:20px;border-radius:5px;text-align:center}
@@ -337,7 +337,7 @@ footer .wrap {padding:26px 0;gap:18px;flex-wrap:wrap}
 #j-grid button {border-radius:5px;width:100%;text-align:right;padding:6px;min-width:76px;font-variant-numeric:tabular-nums}
 #j-grid button.win {background:#d9f6e8;color:#045743;font-weight:650}
 #j-grid button:hover,#j-grid button:focus-visible {background:#e8e4ff}
-#j-grid tr:nth-child(8)>* {border-top:2px solid #c0c7d7}
+#j-grid tr:nth-child(11)>* {border-top:2px solid #c0c7d7}
 #j-grid th:first-child {position:sticky;left:0;background:#fff;z-index:1}
 :root {--mono:"SFMono-Regular",Menlo,Consolas,monospace}
 .kicker,.label,.input-pair label,.j-controls label,.story-top label,.card-key,.pick span {font-family:inherit;font-weight:650;letter-spacing:.085em}

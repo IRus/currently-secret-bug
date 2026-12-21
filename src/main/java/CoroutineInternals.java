@@ -3,7 +3,7 @@ import kotlin.coroutines.CoroutineContext;
 import kotlinx.coroutines.internal.*;
 
 // Experimental JVM bridge to the internal APIs of kotlinx.coroutines 1.11.0.
-final class Internals {
+final class CoroutineInternals {
     static boolean append(LockFreeLinkedListNode tail, LockFreeLinkedListNode node, LockFreeLinkedListHead head) {
         return tail.addNext(node, head);
     }

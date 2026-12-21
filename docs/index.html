@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Шесть реализаций мьютекса для корутин Kotlin. Сравнение скорости, ожидания и аллокаций. Пошаговые схемы по снимкам JVM.">
+  <meta name="description" content="Восемь реализаций мьютекса для корутин Kotlin. Сравнение скорости, ожидания и аллокаций. Пошаговые схемы по снимкам JVM.">
   <title>Какой мьютекс быстрее? · Mutex Lab</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23152031'/%3E%3Cpath d='M6 22V10l10 12 10-12v12' stroke='%237ff6bd' fill='none' stroke-width='3'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="lab.css?v=7">
-  <script defer src="lab.js?v=7"></script>
-  <script defer src="structures.js?v=6"></script>
+  <link rel="stylesheet" href="lab.css?v=8">
+  <script defer src="lab.js?v=8"></script>
+  <script defer src="structures.js?v=8"></script>
 </head>
 <body>
   <a class="skip" href="#results">Перейти к результатам</a>
@@ -32,7 +32,7 @@
       <div>
         <div class="kicker"><i></i> Kotlin / JVM <span>·</span> Apple M4 Max</div>
         <h1>Какой мьютекс быстрее?</h1>
-        <p>Шесть реализаций одного API. Запрос ждёт конфликтующих предшественников, даже если они сами в очереди.</p>
+        <p>Восемь реализаций одного API. Запрос ждёт конфликтующих предшественников, даже если они сами в очереди.</p>
       </div>
       <button id="share" type="button" class="outline" aria-label="Скопировать ссылку с выбором нагрузки">
         <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 6.5l2-2a4 4 0 0 1 5.7 5.7l-2 2M12 13.5l-2 2a4 4 0 0 1-5.7-5.7l2-2M7 13l6-6"/></svg>
@@ -93,9 +93,9 @@
           </div>
           <div class="explain">
             <p>Без освобождений на одном ресурсе обе попытки, <code>try</code> и <code>await</code>, упираются в соседа.</p>
-            <p>При чередовании восьми ключей <code>try</code> останавливается на восьмой проверке. В <code>await</code> Lazy повторяет этот путь. Graph обходит всех 1023 предшественников. К первому освобождению накопится 1016 строк битов.</p>
-            <p>Для пробуждения 32 запросов за 32 совместимыми предшественниками Graph делает 32 проверки, Lazy — 1024.</p>
-            <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/DiagramTraceTest.kt#L30-L84">Оба теста ↗</a>
+            <p>При чередовании восьми ключей <code>try</code> останавливается на восьмой проверке. В <code>await</code> Lazy, Linked и Segment повторяют этот путь. Graph обходит всех 1023 предшественников. К первому освобождению накопится 1016 строк битов.</p>
+            <p>Для пробуждения 32 запросов за 32 совместимыми предшественниками Graph делает 32 проверки, Lazy, Linked и Segment — 1024.</p>
+            <a href="https://github.com/IRus/currently-secret-bug/blob/main/src/test/kotlin/DiagramTraceTest.kt#L30-L90">Оба теста ↗</a>
           </div>
         </div>
       </details>
@@ -122,7 +122,7 @@
         <div class="trial-links"><a href="#shrink">Сжатие ↓</a><a href="#rejection">Цена отказа ↓</a><a href="#padding">Шаг слотов ↓</a><a href="jmh.csv" download>CSV ↓</a></div>
       </div>
       <div class="surface">
-        <div class="findings" id="findings" role="group" aria-label="Сценарии с разными лидерами"></div>
+        <div class="findings" id="findings" role="group" aria-label="Сравнение пар на восьми потоках"></div>
         <div class="j-controls">
           <label>Сценарий<select id="j-case"></select></label>
           <div id="j-mode" class="seg" role="group" aria-label="Метрика JMH"></div>
@@ -140,7 +140,7 @@
           </div>
         </div>
         <details open class="summary-matrix">
-          <summary>Все 14 сценариев JMH</summary>
+          <summary>Все 18 сценариев JMH</summary>
           <div class="detail-body">
             <p class="note" id="j-key"></p>
             <div class="table-wrap" id="j-grid"></div>
@@ -244,10 +244,10 @@
       </section>
     </section>
     <section id="structures" class="block">
-      <div class="block-head"><div><div class="kicker">03 / Снимки JVM</div><h2>Одна очередь, шесть структур</h2></div>
+      <div class="block-head"><div><div class="kicker">03 / Снимки JVM</div><h2>Одна очередь, восемь структур</h2></div>
         <a href="traces.json" download>47 шагов · JSON ↓</a>
       </div>
-      <p class="lead">В скобках — маска ресурсов. Конфликт возникает при <code>(a and b) != 0</code>. Стрелки показывают сохранённые зависимости.</p>
+      <p class="lead">В скобках — маска ресурсов. Конфликт возникает при <code>(a and b) != 0</code>. Стрелки показывают сохранённые зависимости. <a id="primitive-story" href="?story=1&amp;step=4&amp;left=LINKED&amp;right=SEGMENT#structures">Отмена в Linked и Segment</a></p>
       <div class="surface walkthrough">
         <div class="story-top">
           <label>Сценарий<select id="story"></select></label>
@@ -276,15 +276,15 @@
     </section>
     <section id="guide" class="block">
       <div class="block-head"><div><div class="kicker">04 / Реализации</div><h2>Где алгоритмы тратят время</h2></div></div>
-      <p class="lead">Предикат должен быть чистым, симметричным и стабильным. Алгоритмы со страницами могут читать ключ после освобождения.</p>
+      <p class="lead">Предикат должен быть чистым, симметричным и стабильным. Алгоритмы со страницами могут читать ключ после освобождения. Linked и Segment зависят от внутреннего API kotlinx.coroutines 1.11.0.</p>
       <div class="cards" id="cards"></div>
     </section>
     <section class="block" id="method">
       <div class="block-head"><div><div class="kicker">05 / Методика</div><h2>Как читать результаты</h2></div></div>
       <div class="method">
-        <div><h3>1 296 запусков очереди</h3><p>На режим три JVM для CPU, две для delay. После первого входа каждой корутины ещё 500 мс прогрева. Замер длится минимум секунду и охватывает не менее max(512, 2 × N) входов. Медиана двух значений — полусумма.</p></div>
+        <div><h3>1 728 запусков очереди</h3><p>На режим три JVM для CPU, две для delay. После первого входа каждой корутины ещё 500 мс прогрева. Замер длится минимум секунду и охватывает не менее max(512, 2 × N) входов. Медиана двух значений — полусумма.</p></div>
         <div><h3>Границы замера</h3><p>На Dispatchers.Default считаем завершённые освобождения за секунду. p50 и p99 включают диспетчеризацию до возврата Lock. ThreadMXBean учитывает выделения всех живых потоков JVM, включая таймеры.</p></div>
-        <div><h3>JMH 1.37 · шесть алгоритмов</h3><p>672 итерации. На сценарий и алгоритм две JVM по 512 МиБ. В каждой два прогрева и четыре замера по 500 мс. Аллокации измеряет профайлер GC. В сценариях с 128 ожидающими учтены создание и пробуждение корутин.</p></div>
+        <div><h3>JMH 1.37 · восемь алгоритмов</h3><p>1 152 итерации. На сценарий и алгоритм две JVM по 512 МиБ. В каждой два прогрева и четыре замера по 500 мс. Аллокации измеряет профайлер GC. В сценариях с 128 ожидающими учтены создание и пробуждение корутин.</p></div>
         <div><h3>JMH · версии Striped</h3><p>На JVM три прогрева и пять замеров по 500 мс. В сравнениях <a href="#shrink">сжатия</a> и <a href="#rejection">цены отказа</a> перебраны все шесть порядков запуска. <a href="#padding">Шаг слотов</a> и цену отказа измеряли до добавления сжатия. В общей таблице JMH и очереди сжатие включено.</p></div>
         <div><h3>macOS ARM64 · GraalVM 17.0.9</h3><p>Kotlin 2.5.0, kotlinx.coroutines 1.11.0. CPU и delay(1) запускались по очереди, delay(10) — до четырёх JVM, delay(100) — до двенадцати. Фоновая нагрузка не изолировалась.</p></div>
       </div>

@@ -9,6 +9,8 @@ import kotlin.test.Test
 class LazySiblingLincheckTest : SiblingScenarios(::LazyGraphMutex)
 class LazyVertexSiblingLincheckTest : SiblingScenarios(::LazyVertexGraphMutex)
 class StripedVertexSiblingLincheckTest : SiblingScenarios(::StripedVertexMutex)
+class LinkedSiblingLincheckTest : SiblingScenarios(::LinkedRequestMutex)
+class SegmentSiblingLincheckTest : SiblingScenarios(::SegmentRequestMutex)
 
 abstract class SiblingScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
     private val mutex = create { a, b -> a and b != 0 }
@@ -41,6 +43,8 @@ abstract class SiblingScenarios(create: ((Int, Int) -> Boolean) -> Mutex<Int>) {
             is LazyGraphMutex -> mutex.holdsOnly(probe)
             is LazyVertexGraphMutex -> mutex.holdsOnly(probe)
             is StripedVertexMutex -> mutex.holdsOnly(probe)
+            is LinkedRequestMutex -> mutex.holdsOnly(probe)
+            is SegmentRequestMutex -> mutex.holdsOnly(probe)
             else -> error("Unknown graph")
         }
         probe.release()

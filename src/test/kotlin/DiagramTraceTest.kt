@@ -54,8 +54,12 @@ class DiagramTraceTest {
         trace(LazyGraphMutex(relation), keys = 8, lastChecks = 16)
         trace(LazyVertexGraphMutex(relation), keys = 1, lastChecks = 2)
         trace(StripedVertexMutex(relation), keys = 1, lastChecks = 2)
+        trace(LinkedRequestMutex(relation), keys = 1, lastChecks = 2)
+        trace(SegmentRequestMutex(relation), keys = 1, lastChecks = 2)
         trace(LazyVertexGraphMutex(relation), keys = 8, lastChecks = 16)
         trace(StripedVertexMutex(relation), keys = 8, lastChecks = 16)
+        trace(LinkedRequestMutex(relation), keys = 8, lastChecks = 16)
+        trace(SegmentRequestMutex(relation), keys = 8, lastChecks = 16)
     }
 
     @Test
@@ -81,8 +85,10 @@ class DiagramTraceTest {
         trace(LazyGraphMutex(relation), expected = 32 * 32)
         trace(LazyVertexGraphMutex(relation), expected = 32 * 32)
         trace(StripedVertexMutex(relation), expected = 32 * 32)
+        trace(LinkedRequestMutex(relation), expected = 32 * 32)
+        trace(SegmentRequestMutex(relation), expected = 32 * 32)
     }
 
     @Test
-    fun pageMatchesAllSixImplementations() = checkBattleTraces(scenarios)
+    fun pageMatchesAllImplementations() = checkBattleTraces(scenarios)
 }

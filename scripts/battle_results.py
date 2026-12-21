@@ -1,4 +1,4 @@
-"""Export the six-way benchmark or verify all published benchmark data."""
+"""Export the eight-way benchmark or verify all published benchmark data."""
 import argparse
 import csv
 from itertools import product
@@ -9,10 +9,11 @@ from statistics import mean
 import subprocess
 import sys
 
-implementations = ("MY", "GRAPH", "LAZY", "VERTEX", "HYBRID", "STRIPED")
-times = ("backlog", "fanOut", "uncontended", "rejected", "shared", "distinct", "masks")
+implementations = ("MY", "GRAPH", "LAZY", "VERTEX", "HYBRID", "STRIPED", "LINKED", "SEGMENT")
+times = ("afterPeak", "backlog", "fanOut", "uncontended", "rejected", "shared", "distinct", "masks")
 registration = [f"{op}-{t}" for op, t in product(("compatible", "conflict"), (1, 4, 8))]
-cases = [*registration, "try-owners", *times]
+parallel = ["independent-8", "rejected-8", "rotating-8"]
+cases = [*registration, "try-owners", *parallel, *times]
 columns = ["scenario", "implementation", "threads", "fork", "iteration", "unit", "value",
            "error", "bytes_op", "alloc_error"]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -26,13 +27,16 @@ def require(condition, detail):
 
 
 def measurements():
-    for source in ["registration-1", "registration-4", "registration-8", "try-owners", "operations"]:
+    for source in ["registration-1", "registration-4", "registration-8", "try-owners", "parallel", "operations"]:
         for run in json.loads(Path(f"build/battle/{source}.json").read_text()):
             name = run["benchmark"].split(".")[-1]
             impl = run["params"]["implementation"]
             threads = run["threads"]
             key = name
-            if name in ("compatible", "conflict"):
+            if source == "parallel":
+                key = f"{name}-{threads}"
+                require(key in parallel and run["params"]["tryOwners"] == "true", name)
+            elif name in ("compatible", "conflict"):
                 is_try = run["params"]["tryOwners"] == "true"
                 require(is_try == (source == "try-owners"), source)
                 require(not is_try or name == "compatible", name)

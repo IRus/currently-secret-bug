@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 from time import monotonic
 
-battle = ["MY", "GRAPH", "LAZY", "VERTEX", "HYBRID", "STRIPED"]
+battle = ["MY", "GRAPH", "LAZY", "VERTEX", "HYBRID", "STRIPED", "LINKED", "SEGMENT"]
 comparisons = {
     "lazy": ["MY", "GRAPH", "LAZY"],
     "striped": ["HYBRID", "STRIPED"],

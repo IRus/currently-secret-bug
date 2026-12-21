@@ -1,6 +1,7 @@
 package bench;
 
 import org.openjdk.jmh.annotations.*;
+import org.openjdk.jmh.infra.BenchmarkParams;
 import java.util.concurrent.TimeUnit;
 
 @State(Scope.Thread)
@@ -12,17 +13,21 @@ import java.util.concurrent.TimeUnit;
 public class MutexBenchmark {
     @State(Scope.Thread)
     public static class Subject {
-        @Param({"MY", "GRAPH", "LAZY", "VERTEX", "HYBRID", "STRIPED"})
+        @Param({"MY", "GRAPH", "LAZY", "VERTEX", "HYBRID", "STRIPED", "LINKED", "SEGMENT"})
         public Implementation implementation;
         Workload workload;
 
-        @Setup public void setup() { workload = new Workload(implementation); }
+        @Setup public void setup(BenchmarkParams params) {
+            workload = new Workload(implementation);
+            if (params.getBenchmark().endsWith(".afterPeak")) workload.drainPeak();
+        }
     }
 
     private final Workload standard = new Workload(Implementation.MY);
     private static final int BATCH = Workload.WORKERS * Workload.REPEATS;
 
     @Benchmark public void uncontended(Subject s) { s.workload.uncontended(); }
+    @Benchmark public void afterPeak(Subject s) { s.workload.uncontended(); }
     @Benchmark public void rejected(Subject s) { s.workload.rejected(); }
     // A compatible permanent owner takes this thread's preferred slot. Each retry sees a new blocker.
     @Benchmark public void displaced(Subject s) { s.workload.displacedCycle(); }

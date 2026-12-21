@@ -8,7 +8,9 @@ const algorithms = {
   LAZY:    {label:'Lazy', name:'LazyGraphMutex', color:'#007e67', kind:'Монитор · списки'},
   VERTEX:  {label:'Vertex', name:'VertexGraphMutex', color:'#b83e6f', kind:'Слоты · билеты'},
   HYBRID:  {label:'Hybrid', name:'LazyVertexGraphMutex', color:'#3469ce', kind:'Страницы · подписки'},
-  STRIPED: {label:'Striped', name:'StripedVertexMutex', color:'#7145ca', kind:'Таблица и очередь'}
+  STRIPED: {label:'Striped', name:'StripedVertexMutex', color:'#7145ca', kind:'Таблица и очередь'},
+  LINKED:  {label:'Linked', name:'LinkedRequestMutex', color:'#08788c', kind:'Кольцевой список'},
+  SEGMENT: {label:'Segment', name:'SegmentRequestMutex', color:'#896008', kind:'Сегменты по 32'}
 };
 const ids = Object.keys(algorithms);
 const profiles = {KEYS:'8 ключей', MASKS:'Маски 1…7', HOT:'1 ресурс'};
@@ -34,6 +36,10 @@ const cases = {
   'conflict-8': ['Отказ на 32-й проверке · 8 потоков','Все восемь потоков запрашивают занятый ключ. Порядок размещения 32 владельцев через await подобран так, чтобы конфликт встретился последним.'],
   'conflict-4': ['Отказ на 32-й проверке · 4 потока','Четыре потока запрашивают один занятый ключ. Он последний в порядке обхода 32 владельцев через await.'],
   'conflict-1': ['Отказ на 32-й проверке · 1 поток','Один поток запрашивает занятый ключ. Он последний в порядке обхода 32 владельцев через await.'],
+  'independent-8': ['Независимые ключи · 8 потоков','Каждый поток захватывает и освобождает свой ключ на общем мьютексе. Постоянных владельцев нет.'],
+  'rejected-8': ['Отказ на одном ключе · 8 потоков','Все потоки повторяют try для одного занятого ключа.'],
+  'rotating-8': ['Отказ на 32 ключах · 8 потоков','Каждый поток циклически перебирает 32 занятых ключа со своей стартовой позиции. Все владельцы вошли через try.'],
+  afterPeak: ['После пика в 1024 ключа','До замера один поток захватил 1024 ключа и освободил их в обратном порядке. Измеряем захват и освобождение одного ключа на том же мьютексе.'],
   uncontended: ['Пустой мьютекс','Один поток без конкурентов вызывает tryLockingBy и сразу освобождает полученный Lock.'],
   rejected: ['Повторный отказ · один ключ','Один поток удерживает ключ через try и снова запрашивает его.'],
   backlog: ['Цепочка из 128 запросов','После освобождения одного ключа 128 корутин входят по очереди.'],
@@ -325,7 +331,7 @@ function renderHeat(){
   const ref=label(state.base);
   $('map-help').textContent=relative?
     `${higher?label(state.rival)+' / '+ref:ref+' / '+label(state.rival)} · выше 1× — преимущество ${label(state.rival)}. Столбцы — число корутин.`:
-    'Столбцы — число корутин. Нажмите ячейку для сравнения всех шести алгоритмов.';
+    'Столбцы — число корутин. Нажмите ячейку для сравнения всех восьми алгоритмов.';
   const pair=(p,n,d)=>{
     const rows=sorted(series(n,d,p),higher);
     return relative?[rows.find(r=>r.id===state.rival),rows.find(r=>r.id===state.base)]:rows.slice(0,2);
@@ -434,7 +440,7 @@ function renderJ(){
   $('j-base').value=state.jb;
   const base=rows.find(r=>r.id===state.jb);
   const unit=alloc?'Б/оп':rate?'оп/с':'нс/оп';
-  $('j-label').textContent=state.test==='rejected'?'Цена отказа':state.test.startsWith('conflict')?'Поиск конфликта':state.test.startsWith('compatible')||state.test==='try-owners'?'Параллельная регистрация':state.test==='uncontended'?'Быстрый путь':'Передача доступа';
+  $('j-label').textContent=['rejected','rejected-8','rotating-8'].includes(state.test)?'Цена отказа':state.test.startsWith('conflict')?'Поиск конфликта':state.test.startsWith('compatible')||['try-owners','independent-8'].includes(state.test)?'Параллельная регистрация':['uncontended','afterPeak'].includes(state.test)?'Быстрый путь':'Передача доступа';
   $('j-info').textContent=cases[state.test][1];
   const showValue=r=>`${symbol(r.id)} ${label(r.id)} · ${fmt(r.v,format)} ${unit}`;
   const diff=current.v-base.v;
@@ -446,7 +452,7 @@ function renderJ(){
   $('j-table').innerHTML=table(['Алгоритм',rate?'оп/с':'нс/оп','± JMH','Б/оп','± Б/оп'],rows.map(r=>
     tr(r.id,[fmt(r.score,rate?'ops_sec':'time'),fmt(r.se,rate?'ops_sec':'time'),fmt(r.bytes,'bytes_op'),fmt(r.allocError,'bytes_op')],state.jf)));
   renderGrid(alloc);
-  for(const button of $('findings').children)button.setAttribute('aria-pressed',String(button.dataset.test===state.test&&state.jmetric==='score'));
+  for(const button of $('findings').children)button.setAttribute('aria-pressed',String(button.dataset.test===state.test&&button.dataset.id===state.jf&&button.dataset.base===state.jb&&state.jmetric==='score'));
   save();
 }
 function initJmh(text){
@@ -459,21 +465,23 @@ function initJmh(text){
     renderJ();
   });
   const mean=(test,id,key='value')=>jmh.get(test+'-'+id).reduce((sum,r)=>sum+Number(r[key]),0)/8;
-  const factor=(test,a,b)=>'В '+number(mean(test,a)/mean(test,b),2)+' раза';
   const findings=[
-    ['compatible-8','STRIPED','Совместимые · 8 потоков',factor('compatible-8','STRIPED','MY')+' быстрее','Striped против MyMutex'],
-    ['rejected','STRIPED','Отказ · Striped',number(mean('rejected','STRIPED'),2)+' нс','MyMutex · '+number(mean('rejected','MY'),2)+' нс'],
-    ['backlog','LAZY','Очередь · 128 запросов',factor('backlog','VERTEX','LAZY')+' быстрее','Lazy против Vertex']
+    ['compatible-8','STRIPED','MY','Совместимые ключи'],
+    ['rejected-8','LINKED','SEGMENT','Отказ на одном ключе'],
+    ['rotating-8','SEGMENT','LINKED','Отказ на 32 ключах']
   ];
-  $('findings').innerHTML=findings.map(([test,id,title,score,detail])=>
-    `<button data-test="${test}" data-id="${id}"><span>${title}</span><b>${score}</b>${detail}</button>`).join('');
+  $('findings').innerHTML=findings.map(([test,id,base,title])=>{
+    const ratio=mean(test,id)/mean(test,base);
+    return `<button data-test="${test}" data-id="${id}" data-base="${base}"><span>${title} · 8 потоков</span>
+      <b>${ratio>1?'+':''}${number((ratio-1)*100,1)}% оп/с</b>${label(id)} против ${label(base)}</button>`;
+  }).join('');
   $('findings').onclick=e=>{
     const button=e.target.closest('button');
     if(!button)return;
     $('j-case').value=state.test=button.dataset.test;
     state.jmetric='score';
     state.jf=button.dataset.id;
-    state.jb=state.test==='backlog'?'VERTEX':'MY';
+    state.jb=button.dataset.base;
     renderJ();
     jump('jmh');
   };
@@ -742,12 +750,14 @@ function initSpacing([text,layoutData,checkData]) {
 $('sources').innerHTML=[
   ['src/main/kotlin/main.kt#L22-L48','API'],['src/test/kotlin/LincheckRunner.kt','Lincheck Stress и Model Checking'],
   ['src/jmh/kotlin/bench/QueueBench.kt','Очередь'],['src/jmh/kotlin/bench/Workload.kt','Нагрузки JMH'],
+  ['src/main/java/CoroutineInternals.java','Сегменты kotlinx.coroutines'],['src/main/kotlin/Requests.kt','Подписки'],
+  ['src/test/kotlin/PrimitiveTests.kt','Тесты Linked и Segment'],
   ['src/test/kotlin/BattleTrace.kt','Снимки JVM'],['scripts/battle_results.py','Проверка данных']
 ].map(([path,title])=>`<a href="${repo+path}">${title} ↗</a>`).join('');
 
 const ready=Promise.all([
-  load('battle.csv?v=5').then(initQueue).catch(e=>{console.error(e);fail('Не удалось прочитать замеры очереди.')}),
-  load('jmh.csv?v=4').then(initJmh).catch(e=>{console.error(e);fail('Не удалось прочитать результаты JMH.')}),
+  load('battle.csv?v=6').then(initQueue).catch(e=>{console.error(e);fail('Не удалось прочитать замеры очереди.')}),
+  load('jmh.csv?v=5').then(initJmh).catch(e=>{console.error(e);fail('Не удалось прочитать результаты JMH.')}),
   load('rejection.csv?v=3').then(initRejections).catch(e=>{console.error(e);fail('Не удалось сравнить версии Striped.')}),
   Promise.all([load('shrink.csv?v=1'),load('shrink_layout.csv?v=1'),load('shrink_threshold.csv?v=1'),load('shrink.json?v=1','json')])
     .then(initShrink).catch(e=>{console.error(e);fail('Не удалось загрузить результаты сжатия.')}),

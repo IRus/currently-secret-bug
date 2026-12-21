@@ -41,7 +41,7 @@ class LinkedRequestMutex<E>(private val conflicts: (E, E) -> Boolean) : Mutex<E>
             val tail = head.prevNode
             if (conflict(element, tail, checked) != null) return null
             if (candidate == null) candidate = Node(this, element, Held)
-            if (Internals.append(tail, candidate, head)) return candidate
+            if (CoroutineInternals.append(tail, candidate, head)) return candidate
             // Unpublished candidate. Its links are reset before the next CAS.
             checked = tail
         }

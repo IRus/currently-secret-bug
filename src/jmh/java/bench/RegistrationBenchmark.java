@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 @Measurement(iterations = 5, time = 1)
 @Fork(value = 2, jvmArgsAppend = {"-Xms512m", "-Xmx512m"})
 public class RegistrationBenchmark {
-    @Param({"MY", "GRAPH", "LAZY", "VERTEX", "HYBRID", "STRIPED"})
+    @Param({"MY", "GRAPH", "LAZY", "VERTEX", "HYBRID", "STRIPED", "LINKED", "SEGMENT"})
     public Implementation implementation;
     @Param({"false"})
     public boolean tryOwners;
@@ -22,10 +22,16 @@ public class RegistrationBenchmark {
 
     @State(Scope.Thread)
     public static class Worker {
-        int key;
+        int key, cursor;
 
-        @Setup public void setup(ThreadParams thread) { key = 32 + thread.getThreadIndex(); }
+        @Setup public void setup(ThreadParams thread) { cursor = thread.getThreadIndex(); key = 32 + cursor; }
     }
+
+    @Benchmark public void independent(Worker worker) { workload.independent(worker.key); }
+
+    @Benchmark public void rejected() { workload.rejected(); }
+
+    @Benchmark public void rotating(Worker worker) { workload.rejectHeld(worker.cursor++ & 31); }
 
     @Benchmark public void compatible(Worker worker) { workload.compatibleAfterScan(worker.key); }
 
