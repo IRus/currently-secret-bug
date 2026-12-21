@@ -6,8 +6,8 @@
   <meta name="description" content="Шесть реализаций мьютекса для корутин Kotlin. Сравнение скорости, ожидания и аллокаций. Пошаговые схемы по снимкам JVM.">
   <title>Какой мьютекс быстрее? · Mutex Lab</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23152031'/%3E%3Cpath d='M6 22V10l10 12 10-12v12' stroke='%237ff6bd' fill='none' stroke-width='3'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="lab.css?v=6">
-  <script defer src="lab.js?v=6"></script>
+  <link rel="stylesheet" href="lab.css?v=7">
+  <script defer src="lab.js?v=7"></script>
   <script defer src="structures.js?v=6"></script>
 </head>
 <body>
@@ -285,7 +285,7 @@
         <div><h3>1 296 запусков очереди</h3><p>На режим три JVM для CPU, две для delay. После первого входа каждой корутины ещё 500 мс прогрева. Замер длится минимум секунду и охватывает не менее max(512, 2 × N) входов. Медиана двух значений — полусумма.</p></div>
         <div><h3>Границы замера</h3><p>На Dispatchers.Default считаем завершённые освобождения за секунду. p50 и p99 включают диспетчеризацию до возврата Lock. ThreadMXBean учитывает выделения всех живых потоков JVM, включая таймеры.</p></div>
         <div><h3>JMH 1.37 · шесть алгоритмов</h3><p>672 итерации. На сценарий и алгоритм две JVM по 512 МиБ. В каждой два прогрева и четыре замера по 500 мс. Аллокации измеряет профайлер GC. В сценариях с 128 ожидающими учтены создание и пробуждение корутин.</p></div>
-        <div><h3>JMH · версии Striped</h3><p>На JVM три прогрева и пять замеров по 500 мс. В сравнениях <a href="#shrink">сжатия</a> и <a href="#rejection">цены отказа</a> перебраны все шесть порядков запуска. Сжатие включено только в сравнении версий таблицы.</p></div>
+        <div><h3>JMH · версии Striped</h3><p>На JVM три прогрева и пять замеров по 500 мс. В сравнениях <a href="#shrink">сжатия</a> и <a href="#rejection">цены отказа</a> перебраны все шесть порядков запуска. <a href="#padding">Шаг слотов</a> и цену отказа измеряли до добавления сжатия. В общей таблице JMH и очереди сжатие включено.</p></div>
         <div><h3>macOS ARM64 · GraalVM 17.0.9</h3><p>Kotlin 2.5.0, kotlinx.coroutines 1.11.0. CPU и delay(1) запускались по очереди, delay(10) — до четырёх JVM, delay(100) — до двенадцати. Фоновая нагрузка не изолировалась.</p></div>
       </div>
       <details class="reproduce surface"><summary>Как повторить замеры</summary>

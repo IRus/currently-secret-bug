@@ -330,8 +330,13 @@ function renderHeat(){
     const rows=sorted(series(n,d,p),higher);
     return relative?[rows.find(r=>r.id===state.rival),rows.find(r=>r.id===state.base)]:rows.slice(0,2);
   };
+  function record(counts,a,b){
+    const winner=(higher?a.v>b.v:a.v<b.v)?a:b;
+    const key=overlap(a,b)?'uncertain':winner.id;
+    counts.set(key,(counts.get(key)||0)+1);
+    return key==='uncertain';
+  }
   const counts=new Map();
-  let uncertain=0;
   let html='<div class="row-label">Работа</div>'+levels.map(n=>`<div>${n}</div>`).join('');
   for(const [d,work] of Object.entries(durations)){
     html+=`<div class="row-label">${work}</div>`;
@@ -339,11 +344,7 @@ function renderHeat(){
       const [a,b]=pair(state.profile,n,d);
       const ratio=higher?a.v/b.v:b.v/a.v;
       const color=relative?(!Number.isFinite(ratio)||Math.abs(ratio-1)<.01?'#8390a8':ratio>1?'#008962':'#cb5522'):algorithms[a.id].color;
-      const muted=overlap(a,b);
-      const winner=relative?(ratio>=1?a:b):a;
-      const key=muted?'uncertain':winner.id;
-      if(muted)uncertain++;
-      counts.set(key,(counts.get(key)||0)+1);
+      const muted=record(counts,a,b);
       const intensity=relative?Math.round(Math.min(32,6+Math.abs(Math.log2(ratio||1))*20)):muted?7:15;
       const detail=label(a.id)+' '+fmt(a.v,m)+' · '+label(b.id)+' '+fmt(b.v,m);
       const celltext=relative?compare(a.v,b.v,higher):label(a.id);
@@ -355,22 +356,27 @@ function renderHeat(){
     }
   }
   $('heat').innerHTML=html;
-  const total=Object.keys(durations).length*levels.length;
-  const parts=[...counts].sort((a,b)=>a[0]==='uncertain'?1:b[0]==='uncertain'?-1:b[1]-a[1]);
-  const fill=k=>k==='uncertain'?'#dce2eb':algorithms[k].color;
-  const title=k=>k==='uncertain'?'Есть пересечение':label(k);
-  let distinct=total-uncertain;
+  const overall=new Map(counts);
   for(const p of Object.keys(profiles).filter(p=>p!==state.profile))for(const d of Object.keys(durations))for(const n of levels){
-    const [a,b]=pair(p,n,d);
-    if(!overlap(a,b))distinct++;
+    record(overall,...pair(p,n,d));
   }
-  const stack=parts.map(([k,count])=>`<span style="width:${100*count/total}%;background:${fill(k)}" title="${title(k)} · ${count}"></span>`).join('');
-  const key=parts.map(([k,count])=>`<span><i class="dot" style="--c:${fill(k)}"></i> ${title(k)} <b>${count}</b></span>`).join('');
-  $('map-summary').innerHTML=`<h3>Где различия заметнее</h3>
-    <p class="note">Диапазоны не пересекаются в ${total-uncertain} из ${total} режимов этого профиля и в ${distinct} из ${total*Object.keys(profiles).length} по всем профилям. Цвет отмечает лидера.</p>
-    <div class="stack">${stack}</div><div class="key">${key}</div>`;
-  $('heat-note').textContent='* Диапазоны повторов '+(relative?'двух выбранных алгоритмов':'первых двух мест')+
-    ' пересекаются.'+(relative?' Под коэффициентом — результат '+label(state.rival)+'.':'');
+  function distribution(name,tally){
+    const parts=[...tally].sort(([a,x],[b,y])=>a==='uncertain'?1:b==='uncertain'?-1:y-x);
+    const total=parts.reduce((sum,[,count])=>sum+count,0);
+    const fill=k=>k==='uncertain'?'#dce2eb':algorithms[k].color;
+    const title=k=>k==='uncertain'?'Есть пересечение':label(k);
+    const stack=parts.map(([k,count])=>`<span style="flex:${count};background:${fill(k)}" title="${title(k)} · ${count}"></span>`).join('');
+    const key=parts.map(([k,count])=>`<span><i class="dot" style="--c:${fill(k)}"></i> ${title(k)} <b>${count}</b></span>`).join('');
+    return `<div><h3>${name} · ${total-(tally.get('uncertain')||0)} из ${total} без пересечения</h3>
+      <div class="stack">${stack}</div><div class="key">${key}</div></div>`;
+  }
+  $('map-summary').innerHTML=distribution(profiles[state.profile],counts)+distribution('Все профили',overall);
+  const notes=[];
+  if(counts.has('uncertain'))notes.push('* Диапазоны измерений '+(relative?'двух алгоритмов':'двух лидеров')+' пересекаются.');
+  if(relative)notes.push('Второе число — результат '+label(state.rival)+(m==='bytes_op'?' в Б/оп.':'.'));
+  else if(m==='bytes_op')notes.push('Аллокации указаны в Б/оп.');
+  $('heat-note').hidden=!notes.length;
+  $('heat-note').textContent=notes.join(' ');
 }
 function initQueue(text){
   prepareQueue(text);
@@ -740,8 +746,8 @@ $('sources').innerHTML=[
 ].map(([path,title])=>`<a href="${repo+path}">${title} ↗</a>`).join('');
 
 const ready=Promise.all([
-  load('battle.csv?v=4').then(initQueue).catch(e=>{console.error(e);fail('Не удалось прочитать замеры очереди.')}),
-  load('jmh.csv?v=3').then(initJmh).catch(e=>{console.error(e);fail('Не удалось прочитать результаты JMH.')}),
+  load('battle.csv?v=5').then(initQueue).catch(e=>{console.error(e);fail('Не удалось прочитать замеры очереди.')}),
+  load('jmh.csv?v=4').then(initJmh).catch(e=>{console.error(e);fail('Не удалось прочитать результаты JMH.')}),
   load('rejection.csv?v=3').then(initRejections).catch(e=>{console.error(e);fail('Не удалось сравнить версии Striped.')}),
   Promise.all([load('shrink.csv?v=1'),load('shrink_layout.csv?v=1'),load('shrink_threshold.csv?v=1'),load('shrink.json?v=1','json')])
     .then(initShrink).catch(e=>{console.error(e);fail('Не удалось загрузить результаты сжатия.')}),

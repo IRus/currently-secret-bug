@@ -386,7 +386,8 @@ footer .wrap {padding:26px 0;gap:18px;flex-wrap:wrap}
   .event {padding-block:8px 12px}
   .legend {padding-block:9px}
 }
-#map-summary {padding-top:17px;margin-top:18px;border-top:1px solid var(--rule)}
+#map-summary {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 40px;padding-top:17px;margin-top:18px;border-top:1px solid var(--rule)}
+@media(max-width:760px){#map-summary {grid-template-columns:1fr}}
 #map-summary h3 {font-size:17px;letter-spacing:-.02em;margin-bottom:5px}
 .stack {display:flex;gap:2px;height:12px;border-radius:4px;overflow:hidden;margin:13px 0}
 .key {display:flex;flex-wrap:wrap;gap:6px 20px;font-size:13px;color:var(--text)}
